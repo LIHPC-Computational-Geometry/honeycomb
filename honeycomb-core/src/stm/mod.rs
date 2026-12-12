@@ -17,6 +17,7 @@
 mod meta;
 mod primitives;
 mod result;
+pub(crate) mod slots;
 mod transaction;
 mod tvar;
 

@@ -14,8 +14,8 @@ use crate::{
     },
     geometry::{CoordsFloat, Vertex3},
     stm::{
-        SserpTarget, StmClosureResult, Transaction, TransactionClosureResult, abort, atomically,
-        atomically_with_err,
+        SlotKey, SserpTarget, StmClosureResult, Transaction, TransactionClosureResult,
+        WritePayload, abort, atomically, atomically_with_err,
     },
 };
 
@@ -37,7 +37,35 @@ pub struct CMap3<T: CoordsFloat> {
 unsafe impl<T: CoordsFloat> Send for CMap3<T> {}
 unsafe impl<T: CoordsFloat> Sync for CMap3<T> {}
 
-impl<T: CoordsFloat> SserpTarget for CMap3<T> {}
+impl<T: CoordsFloat> SserpTarget for CMap3<T> {
+    fn load_meta(&self, key: &SlotKey) -> u64 {
+        match *key {
+            SlotKey::Beta { beta, dart } => self.betas.load_meta(beta, dart),
+            SlotKey::Unused(dart) => self.unused_darts.load_meta(dart),
+            _ => unreachable!("unsupported SlotKey for CMap3"),
+        }
+    }
+
+    fn commit_slot(&self, key: &SlotKey, payload: WritePayload, commit_ts: u64) {
+        match (*key, payload) {
+            (SlotKey::Beta { beta, dart }, WritePayload::Beta(val)) => {
+                self.betas.commit_slot(beta, dart, val, commit_ts);
+            }
+            (SlotKey::Unused(dart), WritePayload::Unused(val)) => {
+                self.unused_darts.commit_slot(dart, val, commit_ts);
+            }
+            _ => unreachable!("mismatched SlotKey and WritePayload for CMap3"),
+        }
+    }
+
+    fn unlock_slot(&self, key: &SlotKey, tx_id: u64, prev_ts: u64) {
+        match *key {
+            SlotKey::Beta { beta, dart } => self.betas.unlock_slot(beta, dart, tx_id, prev_ts),
+            SlotKey::Unused(dart) => self.unused_darts.unlock_slot(dart, tx_id, prev_ts),
+            _ => unreachable!("unsupported SlotKey for CMap3"),
+        }
+    }
+}
 
 /// **Transactional entry points**
 impl<T: CoordsFloat> CMap3<T> {
@@ -175,7 +203,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// only processed via the `?` operator.
     #[must_use = "unused return value"]
     pub fn is_unused_tx(&self, t: &mut Transaction, d: DartIdType) -> StmClosureResult<bool> {
-        self.unused_darts[d].read(t)
+        self.unused_darts.read_tx(t, d)
     }
 
     // --- edit
@@ -301,7 +329,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// validate the transaction passed as argument. Errors should not be processed manually,
     /// only processed via the `?` operator.
     pub fn claim_dart_tx(&self, t: &mut Transaction, dart_id: DartIdType) -> StmClosureResult<()> {
-        self.unused_darts[dart_id].write(t, false)
+        self.unused_darts.write_tx(t, dart_id, false)
     }
 
     #[allow(clippy::missing_errors_doc)]
@@ -336,6 +364,6 @@ impl<T: CoordsFloat> CMap3<T> {
         }
         self.attributes.clear_attribute_values(t, dart_id)?;
         self.vertices.clear_slot(t, dart_id)?;
-        Ok(self.unused_darts[dart_id].exchange(t, true)?) // Ok(_?) necessary for err type coercion
+        Ok(self.unused_darts.exchange_tx(t, dart_id, true)?) // Ok(_?) necessary for err type coercion
     }
 }

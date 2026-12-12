@@ -72,7 +72,7 @@ impl<T: CoordsFloat> CMap2<T> {
         dart_id: DartIdType,
     ) -> StmClosureResult<DartIdType> {
         assert!(I < 3);
-        self.betas[(I, dart_id)].read(t)
+        self.betas.read_tx(t, I, dart_id)
     }
 
     /// Return  β<sub>`i`</sub>(`dart_id`).

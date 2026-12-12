@@ -52,7 +52,7 @@ impl<T: CoordsFloat> CMap3<T> {
         dart_id: DartIdType,
     ) -> StmClosureResult<DartIdType> {
         assert!(I < 4);
-        self.betas[(I, dart_id)].read(t)
+        self.betas.read_tx(t, I, dart_id)
     }
 
     /// Return β<sub>`i`</sub>(`dart_id`).
@@ -90,7 +90,7 @@ impl<T: CoordsFloat> CMap3<T> {
     #[must_use = "unused return value"]
     pub fn beta<const I: u8>(&self, dart_id: DartIdType) -> DartIdType {
         assert!(I < 4);
-        atomically(self, |t| self.betas[(I, dart_id)].read(t))
+        atomically(self, |t| self.betas.read_tx(t, I, dart_id))
     }
 
     /// Return β<sub>`i`</sub>(`dart_id`).

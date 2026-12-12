@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustc_hash::FxHashMap;
 
+use crate::cmap::DartIdType;
+
 use super::SserpTarget;
 use super::meta::{MAX_TIMESTAMP, is_locked, timestamp_of};
 use super::primitives::{PrimControlBlock, TransactionalVar};
@@ -103,6 +105,15 @@ impl std::iter::Sum for TransactionTallies {
 /// Identifies any transactional slot accessed within a [`Transaction`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SlotKey {
+    /// Beta function image slot: `(beta_idx, dart_id)`.
+    Beta {
+        /// Beta function index (`0..N`).
+        beta: u8,
+        /// Dart identifier.
+        dart: DartIdType,
+    },
+    /// Unused dart flag slot.
+    Unused(DartIdType),
     /// Standalone lockless primitive control block (keyed by address).
     StandalonePrim(usize),
     /// Standalone generic `TVar<T>` control block (keyed by address).
@@ -111,6 +122,10 @@ pub enum SlotKey {
 
 /// Owned write payload buffered in a [`Transaction`]'s write set.
 pub enum WritePayload {
+    /// Buffered beta function image (`DartIdType`).
+    Beta(DartIdType),
+    /// Buffered unused dart flag.
+    Unused(bool),
     /// Raw 64-bit primitive payload for a standalone primitive variable.
     StandalonePrim(u64),
     /// Shared type-erased payload for a standalone generic `TVar<T>`.
@@ -591,6 +606,118 @@ impl Transaction {
     ) -> StmClosureResult<V::Value> {
         let old = self.read(var)?;
         self.write(var, value)?;
+        Ok(old)
+    }
+}
+
+/// Map-component SSER+ helpers (crate-internal)
+impl Transaction {
+    /// Read a map-owned slot identified by `key` using the SSER+ protocol.
+    pub(crate) fn read_map_slot<T>(
+        &mut self,
+        key: SlotKey,
+        load_consistent: impl FnOnce() -> Option<(T, u64)>,
+        decode: impl FnOnce(&WritePayload) -> T,
+    ) -> StmClosureResult<T> {
+        #[cfg(feature = "profiling")]
+        self.tallies.n_read.fetch_add(1, Ordering::Relaxed);
+
+        if let Some(write) = self.writes.get(&key) {
+            #[cfg(feature = "profiling")]
+            self.tallies
+                .n_read_after_write
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(decode(&write.payload));
+        }
+
+        let Some((value, timestamp)) = load_consistent() else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(read) = self.reads.get(&key) {
+            #[cfg(feature = "profiling")]
+            self.tallies
+                .n_redundant_read
+                .fetch_add(1, Ordering::Relaxed);
+            if read.timestamp != timestamp {
+                return Err(StmError::Failure);
+            }
+        }
+
+        if timestamp > self.clock && !self.extend(timestamp) {
+            return Err(StmError::Failure);
+        }
+
+        if let Some(read) = self.reads.get_mut(&key) {
+            read.timestamp = timestamp;
+        } else {
+            self.reads.insert(
+                key,
+                ReadEntry {
+                    timestamp,
+                    standalone: None,
+                },
+            );
+        }
+
+        Ok(value)
+    }
+
+    /// Buffer a write to a map-owned slot identified by `key` using the SSER+ protocol.
+    pub(crate) fn write_map_slot(
+        &mut self,
+        key: SlotKey,
+        payload: WritePayload,
+        try_acquire: impl FnOnce(u64) -> Option<u64>,
+        unlock_restore: impl FnOnce(u64, u64),
+    ) -> StmClosureResult<()> {
+        #[cfg(feature = "profiling")]
+        self.tallies.n_write.fetch_add(1, Ordering::Relaxed);
+
+        if let Some(write) = self.writes.get_mut(&key) {
+            write.payload = payload;
+            return Ok(());
+        }
+
+        let Some(prev_timestamp) = try_acquire(self.id) else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(read) = self.reads.get(&key)
+            && read.timestamp != prev_timestamp
+        {
+            unlock_restore(self.id, prev_timestamp);
+            return Err(StmError::Failure);
+        }
+
+        if prev_timestamp > self.clock && !self.extend(prev_timestamp) {
+            unlock_restore(self.id, prev_timestamp);
+            return Err(StmError::Failure);
+        }
+
+        self.writes.insert(
+            key,
+            WriteEntry {
+                payload,
+                prev_timestamp,
+                standalone: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Read and replace a map-owned slot atomically within the transaction.
+    pub(crate) fn exchange_map_slot<T>(
+        &mut self,
+        key: SlotKey,
+        payload: WritePayload,
+        load_consistent: impl FnOnce() -> Option<(T, u64)>,
+        decode: impl FnOnce(&WritePayload) -> T,
+        try_acquire: impl FnOnce(u64) -> Option<u64>,
+        unlock_restore: impl FnOnce(u64, u64),
+    ) -> StmClosureResult<T> {
+        let old = self.read_map_slot(key, load_consistent, decode)?;
+        self.write_map_slot(key, payload, try_acquire, unlock_restore)?;
         Ok(old)
     }
 }
