@@ -4,9 +4,7 @@
 //! map. This includes operations regarding vertices as well as (in the future) user-defined
 //! generic attributes
 
-use crate::attributes::{
-    AttributeBind, AttributeStorage, AttributeUpdate, UnknownAttributeStorage,
-};
+use crate::attributes::{AttributeBind, AttributeUpdate};
 use crate::cmap::{CMap3, VertexIdType};
 use crate::geometry::{CoordsFloat, Vertex3};
 use crate::stm::{StmClosureResult, Transaction, atomically};
@@ -110,7 +108,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// retried until validated.
     #[must_use = "unused return value"]
     pub fn read_vertex(&self, vertex_id: VertexIdType) -> Option<Vertex3<T>> {
-        atomically(|t| self.vertices.read(t, vertex_id))
+        atomically(self, |t| self.vertices.read(t, vertex_id))
     }
 
     /// Write a vertex to a given identifier, and return its old value.
@@ -123,7 +121,7 @@ impl<T: CoordsFloat> CMap3<T> {
         vertex: impl Into<Vertex3<T>>,
     ) -> Option<Vertex3<T>> {
         let tmp = vertex.into();
-        atomically(|t| self.vertices.write(t, vertex_id, tmp))
+        atomically(self, |t| self.vertices.write(t, vertex_id, tmp))
     }
 
     #[allow(clippy::must_use_candidate)]
@@ -132,7 +130,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// This variant is equivalent to `remove_vertex`, but internally uses a transaction that will
     /// be retried until validated.
     pub fn remove_vertex(&self, vertex_id: VertexIdType) -> Option<Vertex3<T>> {
-        atomically(|t| self.vertices.remove(t, vertex_id))
+        atomically(self, |t| self.vertices.remove(t, vertex_id))
     }
 }
 
@@ -234,7 +232,7 @@ impl<T: CoordsFloat> CMap3<T> {
         &self,
         id: A::IdentifierType,
     ) -> Option<A> {
-        atomically(|t| self.attributes.read_attribute::<A>(t, id.clone()))
+        atomically(self, |t| self.attributes.read_attribute::<A>(t, id.clone()))
     }
 
     /// Replace the attribute `A` value associated to a given identifier and return its old value.
@@ -247,7 +245,9 @@ impl<T: CoordsFloat> CMap3<T> {
         id: A::IdentifierType,
         val: A,
     ) -> Option<A> {
-        atomically(|t| self.attributes.write_attribute::<A>(t, id.clone(), val))
+        atomically(self, |t| {
+            self.attributes.write_attribute::<A>(t, id.clone(), val)
+        })
     }
 
     /// Remove the attribute `A` value associated to a given identifier and return it.
@@ -259,7 +259,9 @@ impl<T: CoordsFloat> CMap3<T> {
         &self,
         id: A::IdentifierType,
     ) -> Option<A> {
-        atomically(|t| self.attributes.remove_attribute::<A>(t, id.clone()))
+        atomically(self, |t| {
+            self.attributes.remove_attribute::<A>(t, id.clone())
+        })
     }
     // --- big guns
 

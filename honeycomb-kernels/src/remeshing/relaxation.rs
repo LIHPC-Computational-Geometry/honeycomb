@@ -176,11 +176,15 @@ mod tests {
         map.set_vertex(2, Vertex3(2.0, 0.0, 0.0));
         map.set_vertex(3, Vertex3(0.0, 2.0, 2.0));
 
-        atomically(|transaction| move_vertex_to_average_3d(transaction, &map, 1, &[2, 3]));
+        atomically(&map, |transaction| {
+            move_vertex_to_average_3d(transaction, &map, 1, &[2, 3])
+        });
         assert_eq!(map.read_vertex(1), Some(Vertex3(1.0, 1.0, 1.0)));
 
         map.set_vertex(1, Vertex3(0.0, 0.0, 0.0));
-        atomically(|transaction| neighbor_based_smooth_3d(transaction, &map, 1, &[2, 3], 0.5));
+        atomically(&map, |transaction| {
+            neighbor_based_smooth_3d(transaction, &map, 1, &[2, 3], 0.5)
+        });
         assert_eq!(map.read_vertex(1), Some(Vertex3(0.5, 0.5, 0.5)));
     }
 }

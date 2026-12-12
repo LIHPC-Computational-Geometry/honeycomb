@@ -52,7 +52,7 @@ impl<T: CoordsFloat> CMap3<T> {
         dart_id: DartIdType,
     ) -> StmClosureResult<DartIdType> {
         assert!(I < 4);
-        self.betas[(I, dart_id)].read(t)
+        self.betas.read_tx(t, I, dart_id)
     }
 
     /// Return β<sub>`i`</sub>(`dart_id`).
@@ -90,7 +90,7 @@ impl<T: CoordsFloat> CMap3<T> {
     #[must_use = "unused return value"]
     pub fn beta<const I: u8>(&self, dart_id: DartIdType) -> DartIdType {
         assert!(I < 4);
-        atomically(|t| self.betas[(I, dart_id)].read(t))
+        atomically(self, |t| self.betas.read_tx(t, I, dart_id))
     }
 
     /// Return β<sub>`i`</sub>(`dart_id`).
@@ -133,7 +133,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// Returns `true` if the dart is 0-free, 1-free, 2-free, **and** 3-free.
     #[must_use = "unused return value"]
     pub fn is_free(&self, dart_id: DartIdType) -> bool {
-        atomically(|t| self.is_free_tx(t, dart_id))
+        atomically(self, |t| self.is_free_tx(t, dart_id))
     }
 
     /// Check if a given dart is `i`-free, for all `i`.
@@ -163,7 +163,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// This corresponds to the minimum dart ID among darts composing the 0-cell orbit.
     #[must_use = "unused return value"]
     pub fn vertex_id(&self, dart_id: DartIdType) -> VertexIdType {
-        atomically(|t| self.vertex_id_tx(t, dart_id))
+        atomically(self, |t| self.vertex_id_tx(t, dart_id))
     }
 
     /// Compute the ID of the vertex a given dart is part of, transactionally.
@@ -218,7 +218,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// This corresponds to the minimum dart ID among darts composing the 1-cell orbit.
     #[must_use = "unused return value"]
     pub fn edge_id(&self, dart_id: DartIdType) -> EdgeIdType {
-        atomically(|t| self.edge_id_tx(t, dart_id))
+        atomically(self, |t| self.edge_id_tx(t, dart_id))
     }
 
     /// Compute the ID of the edge a given dart is part of.
@@ -264,7 +264,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// This corresponds to the minimum dart ID among darts composing the 2-cell orbit.
     #[must_use = "unused return value"]
     pub fn face_id(&self, dart_id: DartIdType) -> FaceIdType {
-        atomically(|t| self.face_id_tx(t, dart_id))
+        atomically(self, |t| self.face_id_tx(t, dart_id))
     }
 
     /// Compute the ID of the face a given dart is part of.
@@ -327,7 +327,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// This corresponds to the minimum dart ID among darts composing the 3-cell orbit.
     #[must_use = "unused return value"]
     pub fn volume_id(&self, dart_id: DartIdType) -> VolumeIdType {
-        atomically(|t| self.volume_id_tx(t, dart_id))
+        atomically(self, |t| self.volume_id_tx(t, dart_id))
     }
 
     /// Compute the ID of the volume a given dart is part of.
@@ -434,7 +434,7 @@ impl<T: CoordsFloat> CMap3<T> {
         (1..self.n_darts() as DartIdType)
             .into_par_iter()
             .filter_map(|d| {
-                if atomically(|t| self.is_unused_tx(t, d)) {
+                if atomically(self, |t| self.is_unused_tx(t, d)) {
                     None
                 } else {
                     Some(d)
@@ -452,7 +452,7 @@ impl<T: CoordsFloat> CMap3<T> {
         (1..self.n_darts() as DartIdType)
             .into_par_iter()
             .filter_map(|d| {
-                if atomically(|t| self.is_unused_tx(t, d)) {
+                if atomically(self, |t| self.is_unused_tx(t, d)) {
                     None
                 } else {
                     Some(d)
@@ -470,7 +470,7 @@ impl<T: CoordsFloat> CMap3<T> {
         (1..self.n_darts() as DartIdType)
             .into_par_iter()
             .filter_map(|d| {
-                if atomically(|t| self.is_unused_tx(t, d)) {
+                if atomically(self, |t| self.is_unused_tx(t, d)) {
                     None
                 } else {
                     Some(d)
@@ -488,7 +488,7 @@ impl<T: CoordsFloat> CMap3<T> {
         (1..self.n_darts() as DartIdType)
             .into_par_iter()
             .filter_map(|d| {
-                if atomically(|t| self.is_unused_tx(t, d)) {
+                if atomically(self, |t| self.is_unused_tx(t, d)) {
                     None
                 } else {
                     Some(d)

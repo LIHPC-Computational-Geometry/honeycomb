@@ -72,7 +72,7 @@ impl<T: CoordsFloat> CMap2<T> {
         dart_id: DartIdType,
     ) -> StmClosureResult<DartIdType> {
         assert!(I < 3);
-        self.betas[(I, dart_id)].read(t)
+        self.betas.read_tx(t, I, dart_id)
     }
 
     /// Return  β<sub>`i`</sub>(`dart_id`).
@@ -125,7 +125,7 @@ impl<T: CoordsFloat> CMap2<T> {
     /// Return a boolean indicating if the dart is 0-free, 1-free **and** 2-free.
     #[must_use = "unused return value"]
     pub fn is_free(&self, dart_id: DartIdType) -> bool {
-        atomically(|t| self.is_free_tx(t, dart_id))
+        atomically(self, |t| self.is_free_tx(t, dart_id))
     }
 
     #[allow(clippy::missing_errors_doc)]
@@ -153,7 +153,7 @@ impl<T: CoordsFloat> CMap2<T> {
     /// This corresponds to the minimum dart ID among darts composing the 0-cell orbit.
     #[must_use = "unused return value"]
     pub fn vertex_id(&self, dart_id: DartIdType) -> VertexIdType {
-        atomically(|t| self.vertex_id_tx(t, dart_id))
+        atomically(self, |t| self.vertex_id_tx(t, dart_id))
     }
 
     /// Compute the ID of the vertex a given dart is part of.
@@ -210,7 +210,7 @@ impl<T: CoordsFloat> CMap2<T> {
     /// This corresponds to the minimum dart ID among darts composing the 1-cell orbit.
     #[must_use = "unused return value"]
     pub fn edge_id(&self, dart_id: DartIdType) -> EdgeIdType {
-        atomically(|t| self.edge_id_tx(t, dart_id))
+        atomically(self, |t| self.edge_id_tx(t, dart_id))
     }
 
     /// Compute the ID of the edge a given dart is part of.
@@ -241,7 +241,7 @@ impl<T: CoordsFloat> CMap2<T> {
     /// This corresponds to the minimum dart ID among darts composing the 2-cell orbit.
     #[must_use = "unused return value"]
     pub fn face_id(&self, dart_id: DartIdType) -> FaceIdType {
-        atomically(|t| self.face_id_tx(t, dart_id))
+        atomically(self, |t| self.face_id_tx(t, dart_id))
     }
 
     /// Compute the ID of the face a given dart is part of.

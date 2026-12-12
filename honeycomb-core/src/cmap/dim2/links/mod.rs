@@ -1,11 +1,9 @@
 mod one;
 mod two;
 
-use fast_stm::atomically_with_err;
-
 use crate::cmap::{CMap2, DartIdType, LinkError};
 use crate::geometry::CoordsFloat;
-use crate::stm::{Transaction, TransactionClosureResult};
+use crate::stm::{Transaction, TransactionClosureResult, atomically_with_err};
 
 /// # **Link operations**
 impl<T: CoordsFloat> CMap2<T> {
@@ -118,8 +116,8 @@ impl<T: CoordsFloat> CMap2<T> {
         assert!(I < 3);
         assert_ne!(I, 0);
         match I {
-            1 => atomically_with_err(|t| self.one_link_tx(t, ld, rd)),
-            2 => atomically_with_err(|t| self.two_link_tx(t, ld, rd)),
+            1 => atomically_with_err(self, |t| self.one_link_tx(t, ld, rd)),
+            2 => atomically_with_err(self, |t| self.two_link_tx(t, ld, rd)),
             _ => unreachable!(),
         }
     }
@@ -134,8 +132,8 @@ impl<T: CoordsFloat> CMap2<T> {
         assert!(I < 3);
         assert_ne!(I, 0);
         match I {
-            1 => atomically_with_err(|t| self.one_unlink_tx(t, ld)),
-            2 => atomically_with_err(|t| self.two_unlink_tx(t, ld)),
+            1 => atomically_with_err(self, |t| self.one_unlink_tx(t, ld)),
+            2 => atomically_with_err(self, |t| self.two_unlink_tx(t, ld)),
             _ => unreachable!(),
         }
     }

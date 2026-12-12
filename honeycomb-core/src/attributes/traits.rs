@@ -7,11 +7,10 @@ use std::any::{Any, type_name};
 use std::fmt::Debug;
 
 use downcast_rs::{Downcast, impl_downcast};
-use fast_stm::TransactionClosureResult;
 
 use crate::attributes::AttributeError;
 use crate::cmap::{DartIdType, OrbitPolicy};
-use crate::stm::{StmClosureResult, Transaction};
+use crate::stm::{StmClosureResult, Transaction, TransactionClosureResult};
 
 /// # Generic attribute trait
 ///
@@ -233,6 +232,20 @@ pub trait UnknownAttributeStorage: Any + Debug + Downcast {
         rhs_out: DartIdType,
         inp: DartIdType,
     ) -> TransactionClosureResult<(), AttributeError>;
+
+    /// Load the current SSER+ metadata word for slot `id` (used during transaction read-set
+    /// validation).
+    #[doc(hidden)]
+    fn load_meta(&self, id: u32) -> u64;
+
+    /// Downcast `value` (boxed `Option<A>`) and commit it to slot `id`, releasing the SSER+
+    /// write lock with `commit_ts`.
+    #[doc(hidden)]
+    fn commit_slot(&self, id: u32, value: Box<dyn Any + Send + Sync>, commit_ts: u64);
+
+    /// Release the SSER+ write lock on slot `id`, restoring `prev_ts` on abort or rollback.
+    #[doc(hidden)]
+    fn unlock_slot(&self, id: u32, tx_id: u64, prev_ts: u64);
 }
 
 impl_downcast!(UnknownAttributeStorage);

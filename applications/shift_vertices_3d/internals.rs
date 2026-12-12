@@ -61,7 +61,7 @@ pub fn shift<T: CoordsFloat>(
     loop {
         let instant = std::time::Instant::now();
         graph.par_iter().for_each(|(vid, neigh)| {
-            atomically(|t| move_vertex_to_average_3d(t, map, *vid, neigh));
+            atomically(map, |t| move_vertex_to_average_3d(t, map, *vid, neigh));
         });
         let process_time = instant.elapsed().as_secs_f64();
         println!(
@@ -90,7 +90,9 @@ pub fn laplace<T: CoordsFloat>(
     loop {
         let instant = std::time::Instant::now();
         graph.par_iter().for_each(|(vid, neigh)| {
-            atomically(|t| neighbor_based_smooth_3d(t, map, *vid, neigh, lambda));
+            atomically(map, |t| {
+                neighbor_based_smooth_3d(t, map, *vid, neigh, lambda)
+            });
         });
         let process_time = instant.elapsed().as_secs_f64();
         println!(
@@ -123,7 +125,9 @@ pub fn taubin<T: CoordsFloat>(
         let instant = std::time::Instant::now();
         let scale = if round % 2 == 0 { lambda } else { mu };
         graph.par_iter().for_each(|(vid, neigh)| {
-            atomically(|t| neighbor_based_smooth_3d(t, map, *vid, neigh, scale));
+            atomically(map, |t| {
+                neighbor_based_smooth_3d(t, map, *vid, neigh, scale)
+            });
         });
         let process_time = instant.elapsed().as_secs_f64();
         println!(

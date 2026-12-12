@@ -7,13 +7,16 @@
 use rayon::prelude::*;
 
 use crate::{
-    attributes::{AttrSparseVec, AttrStorageManager, UnknownAttributeStorage},
+    attributes::AttrStorageManager,
     cmap::{
         DartIdType, DartReleaseError, DartReservationError,
-        components::{betas::BetaFunctions, unused::UnusedDarts},
+        components::{betas::BetaFunctions, unused::UnusedDarts, vertices::VertexStorage3},
     },
-    geometry::{CoordsFloat, Vertex3},
-    stm::{StmClosureResult, Transaction, TransactionClosureResult, abort, atomically_with_err},
+    geometry::CoordsFloat,
+    stm::{
+        SlotKey, SserpTarget, StmClosureResult, Transaction, TransactionClosureResult,
+        WritePayload, abort, atomically, atomically_with_err,
+    },
 };
 
 use super::CMAP3_BETA;
@@ -23,7 +26,7 @@ pub struct CMap3<T: CoordsFloat> {
     /// List of vertices making up the represented mesh
     pub(super) attributes: AttrStorageManager,
     /// List of vertices making up the represented mesh
-    pub(super) vertices: AttrSparseVec<Vertex3<T>>,
+    pub(super) vertices: VertexStorage3<T>,
     /// List of free darts identifiers, i.e. empty spots
     /// in the current dart list
     pub(super) unused_darts: UnusedDarts,
@@ -33,6 +36,66 @@ pub struct CMap3<T: CoordsFloat> {
 
 unsafe impl<T: CoordsFloat> Send for CMap3<T> {}
 unsafe impl<T: CoordsFloat> Sync for CMap3<T> {}
+
+impl<T: CoordsFloat> SserpTarget for CMap3<T> {
+    fn load_meta(&self, key: &SlotKey) -> u64 {
+        match *key {
+            SlotKey::Beta { beta, dart } => self.betas.load_meta(beta, dart),
+            SlotKey::Unused(dart) => self.unused_darts.load_meta(dart),
+            SlotKey::Vertex(vid) => self.vertices.load_meta(vid),
+            SlotKey::Attribute { .. } => self.attributes.load_meta(key),
+            _ => unreachable!("unsupported SlotKey for CMap3"),
+        }
+    }
+
+    fn commit_slot(&self, key: &SlotKey, payload: WritePayload, commit_ts: u64) {
+        match (*key, payload) {
+            (SlotKey::Beta { beta, dart }, WritePayload::Beta(val)) => {
+                self.betas.commit_slot(beta, dart, val, commit_ts);
+            }
+            (SlotKey::Unused(dart), WritePayload::Unused(val)) => {
+                self.unused_darts.commit_slot(dart, val, commit_ts);
+            }
+            (SlotKey::Vertex(vid), payload) => {
+                self.vertices.commit_slot(vid, payload, commit_ts);
+            }
+            (SlotKey::Attribute { .. }, payload) => {
+                self.attributes.commit_slot(key, payload, commit_ts);
+            }
+            _ => unreachable!("mismatched SlotKey and WritePayload for CMap3"),
+        }
+    }
+
+    fn unlock_slot(&self, key: &SlotKey, tx_id: u64, prev_ts: u64) {
+        match *key {
+            SlotKey::Beta { beta, dart } => self.betas.unlock_slot(beta, dart, tx_id, prev_ts),
+            SlotKey::Unused(dart) => self.unused_darts.unlock_slot(dart, tx_id, prev_ts),
+            SlotKey::Vertex(vid) => self.vertices.unlock_slot(vid, tx_id, prev_ts),
+            SlotKey::Attribute { .. } => self.attributes.unlock_slot(key, tx_id, prev_ts),
+            _ => unreachable!("unsupported SlotKey for CMap3"),
+        }
+    }
+}
+
+/// **Transactional entry points**
+impl<T: CoordsFloat> CMap3<T> {
+    /// Run a closure atomically inside an STM [`Transaction`] scoped to this map.
+    pub fn atomically<R, F>(&self, f: F) -> R
+    where
+        F: Fn(&mut Transaction) -> StmClosureResult<R>,
+    {
+        atomically(self, f)
+    }
+
+    /// Run a fallible closure atomically inside an STM [`Transaction`] scoped to this map.
+    #[allow(clippy::missing_errors_doc)]
+    pub fn atomically_with_err<R, E, F>(&self, f: F) -> Result<R, E>
+    where
+        F: Fn(&mut Transaction) -> TransactionClosureResult<R, E>,
+    {
+        atomically_with_err(self, f)
+    }
+}
 #[doc(hidden)]
 /// # 3D combinatorial map implementation
 ///
@@ -82,7 +145,7 @@ impl<T: CoordsFloat> CMap3<T> {
     pub(crate) fn new(n_darts: usize) -> Self {
         Self {
             attributes: AttrStorageManager::default(),
-            vertices: AttrSparseVec::new(n_darts + 1),
+            vertices: VertexStorage3::new(n_darts + 1),
             unused_darts: UnusedDarts::new(n_darts + 1),
             betas: BetaFunctions::new(n_darts + 1),
         }
@@ -101,7 +164,7 @@ impl<T: CoordsFloat> CMap3<T> {
         attr_storage_manager.extend_storages(n_darts + 1);
         Self {
             attributes: attr_storage_manager,
-            vertices: AttrSparseVec::new(n_darts + 1),
+            vertices: VertexStorage3::new(n_darts + 1),
             unused_darts: UnusedDarts::new(n_darts + 1),
             betas: BetaFunctions::new(n_darts + 1),
         }
@@ -150,7 +213,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// only processed via the `?` operator.
     #[must_use = "unused return value"]
     pub fn is_unused_tx(&self, t: &mut Transaction, d: DartIdType) -> StmClosureResult<bool> {
-        self.unused_darts[d].read(t)
+        self.unused_darts.read_tx(t, d)
     }
 
     // --- edit
@@ -197,7 +260,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// This function returns a vector containing IDs of the darts marked as used. It will fail if
     /// there are not enough unused darts to return; darts will then be left as unused.
     pub fn reserve_darts(&self, n_darts: usize) -> Result<Vec<DartIdType>, DartReservationError> {
-        atomically_with_err(|t| self.reserve_darts_tx(t, n_darts))
+        atomically_with_err(self, |t| self.reserve_darts_tx(t, n_darts))
     }
 
     #[allow(clippy::missing_errors_doc)]
@@ -276,7 +339,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// validate the transaction passed as argument. Errors should not be processed manually,
     /// only processed via the `?` operator.
     pub fn claim_dart_tx(&self, t: &mut Transaction, dart_id: DartIdType) -> StmClosureResult<()> {
-        self.unused_darts[dart_id].write(t, false)
+        self.unused_darts.write_tx(t, dart_id, false)
     }
 
     #[allow(clippy::missing_errors_doc)]
@@ -287,7 +350,7 @@ impl<T: CoordsFloat> CMap3<T> {
     /// This method return a boolean indicating whether the art was already unused or not. It will
     /// fail if the dart is not free, i.e. if one of its beta images isn't null.
     pub fn release_dart(&self, dart_id: DartIdType) -> Result<bool, DartReleaseError> {
-        atomically_with_err(|t| self.release_dart_tx(t, dart_id))
+        atomically_with_err(self, |t| self.release_dart_tx(t, dart_id))
     }
 
     #[allow(clippy::missing_errors_doc)]
@@ -311,6 +374,6 @@ impl<T: CoordsFloat> CMap3<T> {
         }
         self.attributes.clear_attribute_values(t, dart_id)?;
         self.vertices.clear_slot(t, dart_id)?;
-        Ok(self.unused_darts[dart_id].exchange(t, true)?) // Ok(_?) necessary for err type coercion
+        Ok(self.unused_darts.exchange_tx(t, dart_id, true)?) // Ok(_?) necessary for err type coercion
     }
 }
