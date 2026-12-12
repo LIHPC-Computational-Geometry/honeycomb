@@ -153,6 +153,7 @@ impl<T: CoordsFloat> SserpTarget for CMap2<T> {
             SlotKey::Beta { beta, dart } => self.betas.load_meta(beta, dart),
             SlotKey::Unused(dart) => self.unused_darts.load_meta(dart),
             SlotKey::Vertex(vid) => self.vertices.load_meta(vid),
+            SlotKey::Attribute { .. } => self.attributes.load_meta(key),
             _ => unreachable!("unsupported SlotKey for CMap2"),
         }
     }
@@ -168,6 +169,9 @@ impl<T: CoordsFloat> SserpTarget for CMap2<T> {
             (SlotKey::Vertex(vid), payload) => {
                 self.vertices.commit_slot(vid, payload, commit_ts);
             }
+            (SlotKey::Attribute { .. }, payload) => {
+                self.attributes.commit_slot(key, payload, commit_ts);
+            }
             _ => unreachable!("mismatched SlotKey and WritePayload for CMap2"),
         }
     }
@@ -177,6 +181,7 @@ impl<T: CoordsFloat> SserpTarget for CMap2<T> {
             SlotKey::Beta { beta, dart } => self.betas.unlock_slot(beta, dart, tx_id, prev_ts),
             SlotKey::Unused(dart) => self.unused_darts.unlock_slot(dart, tx_id, prev_ts),
             SlotKey::Vertex(vid) => self.vertices.unlock_slot(vid, tx_id, prev_ts),
+            SlotKey::Attribute { .. } => self.attributes.unlock_slot(key, tx_id, prev_ts),
             _ => unreachable!("unsupported SlotKey for CMap2"),
         }
     }

@@ -11,7 +11,9 @@ use crate::attributes::{
     AttributeBind, AttributeError, AttributeStorage, AttributeUpdate, UnknownAttributeStorage,
 };
 use crate::cmap::{DartIdType, OrbitPolicy};
-use crate::stm::{SserpTarget, StmClosureResult, Transaction, TransactionClosureResult};
+use crate::stm::{
+    SlotKey, SserpTarget, StmClosureResult, Transaction, TransactionClosureResult, WritePayload,
+};
 
 // convenience macros
 
@@ -102,7 +104,57 @@ pub(crate) struct AttrStorageManager {
 unsafe impl Send for AttrStorageManager {}
 unsafe impl Sync for AttrStorageManager {}
 
-impl SserpTarget for AttrStorageManager {}
+impl AttrStorageManager {
+    #[inline]
+    fn get_map_by_bucket(&self, bucket: u8) -> &HashMap<TypeId, Box<dyn UnknownAttributeStorage>> {
+        match bucket {
+            0..=3 => &self.icells[bucket as usize],
+            4 => &self.others,
+            _ => unreachable!("invalid attribute orbit bucket"),
+        }
+    }
+}
+
+impl SserpTarget for AttrStorageManager {
+    fn load_meta(&self, key: &SlotKey) -> u64 {
+        let SlotKey::Attribute {
+            bucket,
+            type_id,
+            id,
+        } = *key
+        else {
+            unreachable!("unsupported SlotKey for AttrStorageManager")
+        };
+        self.get_map_by_bucket(bucket)[&type_id].load_meta(id)
+    }
+
+    fn commit_slot(&self, key: &SlotKey, payload: WritePayload, commit_ts: u64) {
+        let (
+            SlotKey::Attribute {
+                bucket,
+                type_id,
+                id,
+            },
+            WritePayload::Attribute(val),
+        ) = (*key, payload)
+        else {
+            unreachable!("mismatched SlotKey and WritePayload for AttrStorageManager")
+        };
+        self.get_map_by_bucket(bucket)[&type_id].commit_slot(id, val, commit_ts);
+    }
+
+    fn unlock_slot(&self, key: &SlotKey, tx_id: u64, prev_ts: u64) {
+        let SlotKey::Attribute {
+            bucket,
+            type_id,
+            id,
+        } = *key
+        else {
+            unreachable!("unsupported SlotKey for AttrStorageManager")
+        };
+        self.get_map_by_bucket(bucket)[&type_id].unlock_slot(id, tx_id, prev_ts);
+    }
+}
 
 /// **General methods**
 impl AttrStorageManager {

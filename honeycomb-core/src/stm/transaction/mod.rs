@@ -1,6 +1,6 @@
 //! SSER+ transaction execution, logging, validation, and commit implementation.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -118,6 +118,15 @@ pub enum SlotKey {
     Unused(DartIdType),
     /// Built-in 2D or 3D vertex slot.
     Vertex(VertexIdType),
+    /// Generic attribute slot identified by orbit bucket, attribute `TypeId`, and cell index.
+    Attribute {
+        /// Orbit bucket index (`0`=Vertex, `1`=Edge, `2`=Face, `3`=Volume, `4`=Custom).
+        bucket: u8,
+        /// Attribute concrete [`TypeId`].
+        type_id: TypeId,
+        /// Cell slot identifier.
+        id: u32,
+    },
     /// Standalone lockless primitive control block (keyed by address).
     StandalonePrim(usize),
     /// Standalone generic `TVar<T>` control block (keyed by address).
@@ -140,6 +149,9 @@ pub enum WritePayload {
     Vertex3F64(Option<Vertex3<f64>>),
     /// Fallback boxed vertex payload for non-`f32`/`f64` `CoordsFloat` implementations.
     VertexAny(Box<dyn Any + Send + Sync>),
+    /// Buffered generic attribute value (`Box<Option<A>>`), downcast on commit by
+    /// `UnknownAttributeStorage::commit_slot`.
+    Attribute(Box<dyn Any + Send + Sync>),
     /// Raw 64-bit primitive payload for a standalone primitive variable.
     StandalonePrim(u64),
     /// Shared type-erased payload for a standalone generic `TVar<T>`.
