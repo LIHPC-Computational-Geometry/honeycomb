@@ -88,7 +88,7 @@ where
     /// ```
     /// # use honeycomb_core::stm::*;
     /// let var = TVar::new(0);
-    /// atomically(|trans| var.read(trans));
+    /// atomically(&(), |trans| var.read(trans));
     /// ```
     ///
     /// but more efficient. Returns a clone of the stored value.
@@ -116,7 +116,7 @@ where
     /// ```
     /// # use honeycomb_core::stm::*;
     /// let var = TVar::new(0);
-    /// atomically(|trans| var.write(trans, 1));
+    /// atomically(&(), |trans| var.write(trans, 1));
     /// ```
     ///
     /// but more efficient.
@@ -162,7 +162,7 @@ where
     /// ```
     /// # use honeycomb_core::stm::*;
     /// let var = TVar::new(21);
-    /// atomically(|trans| var.modify(trans, |x| x * 2));
+    /// atomically(&(), |trans| var.modify(trans, |x| x * 2));
     /// assert_eq!(var.read_atomic(), 42);
     /// ```
     #[allow(clippy::missing_errors_doc)]
@@ -180,7 +180,7 @@ where
     /// ```
     /// # use honeycomb_core::stm::*;
     /// let var = TVar::new(0);
-    /// let x = atomically(|trans| var.exchange(trans, 42));
+    /// let x = atomically(&(), |trans| var.exchange(trans, 42));
     /// assert_eq!(x, 0);
     /// assert_eq!(var.read_atomic(), 42);
     /// ```

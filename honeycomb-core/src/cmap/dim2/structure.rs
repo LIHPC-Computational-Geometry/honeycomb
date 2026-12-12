@@ -13,7 +13,8 @@ use crate::cmap::{
 };
 use crate::geometry::{CoordsFloat, Vertex2};
 use crate::stm::{
-    StmClosureResult, Transaction, TransactionClosureResult, abort, atomically_with_err,
+    SserpTarget, StmClosureResult, Transaction, TransactionClosureResult, abort, atomically,
+    atomically_with_err,
 };
 
 use super::CMAP2_BETA;
@@ -146,6 +147,28 @@ pub struct CMap2<T: CoordsFloat> {
 unsafe impl<T: CoordsFloat> Send for CMap2<T> {}
 unsafe impl<T: CoordsFloat> Sync for CMap2<T> {}
 
+impl<T: CoordsFloat> SserpTarget for CMap2<T> {}
+
+/// **Transactional entry points**
+impl<T: CoordsFloat> CMap2<T> {
+    /// Run a closure atomically inside an STM [`Transaction`] scoped to this map.
+    pub fn atomically<R, F>(&self, f: F) -> R
+    where
+        F: Fn(&mut Transaction) -> StmClosureResult<R>,
+    {
+        atomically(self, f)
+    }
+
+    /// Run a fallible closure atomically inside an STM [`Transaction`] scoped to this map.
+    #[allow(clippy::missing_errors_doc)]
+    pub fn atomically_with_err<R, E, F>(&self, f: F) -> Result<R, E>
+    where
+        F: Fn(&mut Transaction) -> TransactionClosureResult<R, E>,
+    {
+        atomically_with_err(self, f)
+    }
+}
+
 #[doc(hidden)]
 /// **Constructor convenience implementations**
 impl<T: CoordsFloat> CMap2<T> {
@@ -275,7 +298,7 @@ impl<T: CoordsFloat> CMap2<T> {
     /// This function returns a vector containing IDs of the darts marked as used. It will fail if
     /// there are not enough unused darts to return; darts will then be left as unused.
     pub fn reserve_darts(&self, n_darts: usize) -> Result<Vec<DartIdType>, DartReservationError> {
-        atomically_with_err(|t| self.reserve_darts_tx(t, n_darts))
+        atomically_with_err(self, |t| self.reserve_darts_tx(t, n_darts))
     }
 
     #[allow(clippy::missing_errors_doc)]
@@ -366,7 +389,7 @@ impl<T: CoordsFloat> CMap2<T> {
     /// This method return a boolean indicating whether the art was already unused or not. It will
     /// fail if the dart is not free, i.e. if one of its beta images isn't null.
     pub fn release_dart(&self, dart_id: DartIdType) -> Result<bool, DartReleaseError> {
-        atomically_with_err(|t| self.release_dart_tx(t, dart_id))
+        atomically_with_err(self, |t| self.release_dart_tx(t, dart_id))
     }
 
     #[allow(clippy::missing_errors_doc)]

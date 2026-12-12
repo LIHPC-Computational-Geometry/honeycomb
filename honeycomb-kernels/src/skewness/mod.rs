@@ -37,7 +37,7 @@ pub fn compute_face_skewness_2d<T: CoordsFloat>(map: &CMap2<T>, fid: FaceIdType)
     let mut min_theta = T::max_value();
     let mut max_theta = T::min_value();
     loop {
-        let theta = atomically(|t| {
+        let theta = atomically(map, |t| {
             let v1 = map.read_vertex_tx(t, vid1)?.unwrap();
             let v2 = map.read_vertex_tx(t, vid2)?.unwrap();
             let v3 = map.read_vertex_tx(t, vid3)?.unwrap();
@@ -94,7 +94,7 @@ pub fn compute_face_skewness_3d<T: CoordsFloat>(map: &CMap3<T>, fid: FaceIdType)
     let mut max_theta = T::min_value();
 
     loop {
-        let theta = atomically(|t| {
+        let theta = atomically(map, |t| {
             let v1 = map.read_vertex_tx(t, vid1)?.unwrap();
             let v2 = map.read_vertex_tx(t, vid2)?.unwrap();
             let v3 = map.read_vertex_tx(t, vid3)?.unwrap();

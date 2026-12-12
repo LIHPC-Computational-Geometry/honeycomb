@@ -31,6 +31,18 @@ pub use tvar::TVar;
 #[cfg(feature = "profiling")]
 pub use transaction::TransactionTallies;
 
+/// Target data structure bound to an STM [`Transaction`].
+///
+/// Implemented by combinatorial maps ([`CMap2`][crate::cmap::CMap2],
+/// [`CMap3`][crate::cmap::CMap3]), attribute storages, and `()` for standalone
+/// transactional variables not associated with a map.
+pub trait SserpTarget {}
+
+impl SserpTarget for () {}
+
+impl<M: SserpTarget + ?Sized> SserpTarget for &M {}
+impl<M: SserpTarget + ?Sized> SserpTarget for &mut M {}
+
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __stm_try_or_coerce {
@@ -73,7 +85,7 @@ macro_rules! __stm_try_or_coerce {
 ///     Ok(())
 /// }
 ///
-/// let res: Result<(), Error2> = atomically_with_err(|trans| {
+/// let res: Result<(), Error2> = atomically_with_err(&(), |trans| {
 ///     try_or_coerce!(op1(trans), Error2);
 ///     op2(trans)?;
 ///     Ok(())
@@ -91,7 +103,7 @@ pub use crate::__stm_try_or_coerce as try_or_coerce;
 /// # use honeycomb_core::stm::*;
 /// struct MyError;
 ///
-/// let res: Result<u32, _> = atomically_with_err(|_| abort(MyError));
+/// let res: Result<u32, _> = atomically_with_err(&(), |_| abort(MyError));
 /// assert!(res.is_err());
 /// ```
 #[inline]
@@ -107,25 +119,27 @@ pub fn retry<T>() -> StmClosureResult<T> {
     Err(StmError::Retry)
 }
 
-/// Run a closure atomically inside an STM [`Transaction`].
+/// Run a closure atomically inside an STM [`Transaction`] scoped to `target`.
 ///
 /// Equivalent to [`Transaction::with`].
-pub fn atomically<T, F>(f: F) -> T
+pub fn atomically<M, T, F>(target: &M, f: F) -> T
 where
+    M: SserpTarget + ?Sized,
     F: Fn(&mut Transaction) -> StmClosureResult<T>,
 {
-    Transaction::with(f)
+    Transaction::with(target, f)
 }
 
-/// Run a fallible closure atomically inside an STM [`Transaction`].
+/// Run a fallible closure atomically inside an STM [`Transaction`] scoped to `target`.
 ///
 /// Equivalent to [`Transaction::with_err`].
 #[allow(clippy::missing_errors_doc)]
-pub fn atomically_with_err<T, E, F>(f: F) -> Result<T, E>
+pub fn atomically_with_err<M, T, E, F>(target: &M, f: F) -> Result<T, E>
 where
+    M: SserpTarget + ?Sized,
     F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
 {
-    Transaction::with_err(f)
+    Transaction::with_err(target, f)
 }
 
 /// Unwrap an [`Option`] or call [`retry`] if it is `None`.
@@ -136,7 +150,7 @@ where
 /// # use honeycomb_core::stm::*;
 /// let x = TVar::new(Some(42));
 ///
-/// let val = atomically(|tx| {
+/// let val = atomically(&(), |tx| {
 ///     let inner = unwrap_or_retry(x.read(tx)?)?;
 ///     Ok(inner)
 /// });
@@ -160,7 +174,7 @@ pub fn unwrap_or_retry<T>(option: Option<T>) -> StmClosureResult<T> {
 /// struct MyError;
 /// let x: TVar<Option<i32>> = TVar::new(None);
 ///
-/// let res = atomically_with_err(|tx| {
+/// let res = atomically_with_err(&(), |tx| {
 ///     let inner = unwrap_or_abort(x.read(tx)?, MyError)?;
 ///     Ok(inner)
 /// });
@@ -182,21 +196,26 @@ pub fn guard(cond: bool) -> StmClosureResult<()> {
     if cond { Ok(()) } else { retry() }
 }
 
-/// Run a closure atomically and return collected [`TransactionTallies`].
+/// Run a closure atomically scoped to `target` and return collected [`TransactionTallies`].
 #[cfg(feature = "profiling")]
-pub fn profile_atomically<T, F>(f: F) -> (T, TransactionTallies)
+pub fn profile_atomically<M, T, F>(target: &M, f: F) -> (T, TransactionTallies)
 where
+    M: SserpTarget + ?Sized,
     F: Fn(&mut Transaction) -> StmClosureResult<T>,
 {
-    Transaction::profile_with(f)
+    Transaction::profile_with(target, f)
 }
 
-/// Run a fallible closure atomically and return collected [`TransactionTallies`].
+/// Run a fallible closure atomically scoped to `target` and return collected [`TransactionTallies`].
 #[cfg(feature = "profiling")]
 #[allow(clippy::missing_errors_doc)]
-pub fn profile_atomically_with_err<T, E, F>(f: F) -> (Result<T, E>, TransactionTallies)
+pub fn profile_atomically_with_err<M, T, E, F>(
+    target: &M,
+    f: F,
+) -> (Result<T, E>, TransactionTallies)
 where
+    M: SserpTarget + ?Sized,
     F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
 {
-    Transaction::profile_with_err(f)
+    Transaction::profile_with_err(target, f)
 }

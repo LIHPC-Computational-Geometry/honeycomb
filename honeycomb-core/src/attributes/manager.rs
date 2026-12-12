@@ -11,7 +11,7 @@ use crate::attributes::{
     AttributeBind, AttributeError, AttributeStorage, AttributeUpdate, UnknownAttributeStorage,
 };
 use crate::cmap::{DartIdType, OrbitPolicy};
-use crate::stm::{StmClosureResult, Transaction, TransactionClosureResult};
+use crate::stm::{SserpTarget, StmClosureResult, Transaction, TransactionClosureResult};
 
 // convenience macros
 
@@ -101,6 +101,8 @@ pub(crate) struct AttrStorageManager {
 
 unsafe impl Send for AttrStorageManager {}
 unsafe impl Sync for AttrStorageManager {}
+
+impl SserpTarget for AttrStorageManager {}
 
 /// **General methods**
 impl AttrStorageManager {

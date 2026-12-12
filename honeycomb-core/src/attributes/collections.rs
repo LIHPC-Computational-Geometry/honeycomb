@@ -11,7 +11,9 @@ use crate::attributes::{
     AttributeBind, AttributeError, AttributeStorage, AttributeUpdate, UnknownAttributeStorage,
 };
 use crate::cmap::DartIdType;
-use crate::stm::{StmClosureResult, TVar, Transaction, TransactionClosureResult, abort};
+use crate::stm::{
+    SserpTarget, StmClosureResult, TVar, Transaction, TransactionClosureResult, abort,
+};
 
 /// Custom storage structure
 ///
@@ -38,6 +40,8 @@ impl<A: AttributeBind + AttributeUpdate> AttrSparseVec<A> {
 
 unsafe impl<A: AttributeBind + AttributeUpdate> Send for AttrSparseVec<A> {}
 unsafe impl<A: AttributeBind + AttributeUpdate> Sync for AttrSparseVec<A> {}
+
+impl<A: AttributeBind + AttributeUpdate> SserpTarget for AttrSparseVec<A> {}
 
 impl<A: AttributeBind + AttributeUpdate> UnknownAttributeStorage for AttrSparseVec<A> {
     #[cfg(not(feature = "par-internals"))]

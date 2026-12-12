@@ -89,7 +89,7 @@ impl IncompleteTets {
                 .0
                 .iter()
                 .map(|&darts| {
-                    atomically_with_err(|t| make_incomplete_tet(t, map, darts))
+                    atomically_with_err(map, |t| make_incomplete_tet(t, map, darts))
                         .expect("E: unreachable");
 
                     darts

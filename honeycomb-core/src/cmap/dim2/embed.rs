@@ -109,7 +109,7 @@ impl<T: CoordsFloat> CMap2<T> {
     /// This variant is equivalent to `read_vertex`, but internally uses a transaction that will be
     /// retried until validated.
     pub fn read_vertex(&self, vertex_id: VertexIdType) -> Option<Vertex2<T>> {
-        atomically(|t| self.vertices.read(t, vertex_id))
+        atomically(self, |t| self.vertices.read(t, vertex_id))
     }
 
     /// Replace the vertex associated to a given identifier and return its old value.
@@ -122,7 +122,7 @@ impl<T: CoordsFloat> CMap2<T> {
         vertex: impl Into<Vertex2<T>>,
     ) -> Option<Vertex2<T>> {
         let tmp = vertex.into();
-        atomically(|t| self.vertices.write(t, vertex_id, tmp))
+        atomically(self, |t| self.vertices.write(t, vertex_id, tmp))
     }
 
     #[allow(clippy::must_use_candidate)]
@@ -131,7 +131,7 @@ impl<T: CoordsFloat> CMap2<T> {
     /// This variant is equivalent to `remove_vertex`, but internally uses a transaction that will
     /// be retried until validated.
     pub fn remove_vertex(&self, vertex_id: VertexIdType) -> Option<Vertex2<T>> {
-        atomically(|t| self.vertices.remove(t, vertex_id))
+        atomically(self, |t| self.vertices.remove(t, vertex_id))
     }
 }
 
@@ -233,7 +233,7 @@ impl<T: CoordsFloat> CMap2<T> {
         &self,
         id: A::IdentifierType,
     ) -> Option<A> {
-        atomically(|t| self.attributes.read_attribute::<A>(t, id.clone()))
+        atomically(self, |t| self.attributes.read_attribute::<A>(t, id.clone()))
     }
 
     /// Replace the attribute `A` value associated to a given identifier and return its old value.
@@ -246,7 +246,9 @@ impl<T: CoordsFloat> CMap2<T> {
         id: A::IdentifierType,
         val: A,
     ) -> Option<A> {
-        atomically(|t| self.attributes.write_attribute::<A>(t, id.clone(), val))
+        atomically(self, |t| {
+            self.attributes.write_attribute::<A>(t, id.clone(), val)
+        })
     }
 
     /// Remove the attribute `A` value associated to a given identifier and return it.
@@ -258,7 +260,9 @@ impl<T: CoordsFloat> CMap2<T> {
         &self,
         id: A::IdentifierType,
     ) -> Option<A> {
-        atomically(|t| self.attributes.remove_attribute::<A>(t, id.clone()))
+        atomically(self, |t| {
+            self.attributes.remove_attribute::<A>(t, id.clone())
+        })
     }
 
     // --- big guns

@@ -204,7 +204,7 @@ fn test_attribute_operations() {
     let mut manager = AttrStorageManager::default();
     manager.add_storage::<Temperature>(5);
 
-    atomically(|t| {
+    atomically(&manager, |t| {
         // Test set and get
         manager.write_attribute(t, 0, Temperature::from(25.0))?;
         assert_eq!(
@@ -226,14 +226,14 @@ fn test_merge_attributes() {
     manager.add_storage::<Temperature>(5);
 
     // Setup initial values
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager.write_attribute(t, 0, Temperature::from(20.0))?;
         manager.write_attribute(t, 1, Temperature::from(30.0))?;
         Ok(())
     });
 
     // Test merge
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager
             .merge_attribute::<Temperature>(t, 2, 0, 1)
             .map_err(|_| StmError::Failure)
@@ -241,7 +241,7 @@ fn test_merge_attributes() {
 
     // The exact result depends on how merge is implemented in AttributeStorage
     // Just verify that something was stored at the output location
-    atomically(|t| {
+    atomically(&manager, |t| {
         assert!(manager.read_attribute::<Temperature>(t, 2)?.is_some());
         Ok(())
     });
@@ -253,10 +253,12 @@ fn test_split_attributes() {
     manager.add_storage::<Temperature>(5);
 
     // Setup initial value
-    atomically(|t| manager.write_attribute(t, 0, Temperature::from(25.0)));
+    atomically(&manager, |t| {
+        manager.write_attribute(t, 0, Temperature::from(25.0))
+    });
 
     // Test split
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager
             .split_attribute::<Temperature>(t, 1, 2, 0)
             .map_err(|_| StmError::Failure)
@@ -264,7 +266,7 @@ fn test_split_attributes() {
 
     // The exact results depend on how split is implemented in AttributeStorage
     // Just verify that something was stored at both output locations
-    atomically(|t| {
+    atomically(&manager, |t| {
         assert!(manager.read_attribute::<Temperature>(t, 1)?.is_some());
         assert!(manager.read_attribute::<Temperature>(t, 2)?.is_some());
         Ok(())
@@ -296,7 +298,7 @@ fn test_orbit_specific_merges() {
     manager.add_storage::<Temperature>(5);
 
     // Setup values
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager.write_attribute(t, 0, Temperature::from(20.0))?;
         manager.write_attribute(t, 1, Temperature::from(30.0))?;
 
@@ -304,13 +306,13 @@ fn test_orbit_specific_merges() {
     });
 
     // Test vertex-specific merge
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager
             .merge_attributes(t, OrbitPolicy::Vertex, 2, 0, 1)
             .map_err(|_| StmError::Failure)
     });
 
-    atomically(|t| {
+    atomically(&manager, |t| {
         assert!(manager.read_attribute::<Temperature>(t, 2)?.is_some());
         Ok(())
     });
@@ -322,16 +324,18 @@ fn test_orbit_specific_splits() {
     manager.add_storage::<Temperature>(5);
 
     // Setup value
-    atomically(|t| manager.write_attribute(t, 0, Temperature::from(25.0)));
+    atomically(&manager, |t| {
+        manager.write_attribute(t, 0, Temperature::from(25.0))
+    });
 
     // Test vertex-specific split
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager
             .split_attributes(t, OrbitPolicy::Vertex, 1, 2, 0)
             .map_err(|_| StmError::Failure)
     });
 
-    atomically(|t| {
+    atomically(&manager, |t| {
         assert!(manager.read_attribute::<Temperature>(t, 1)?.is_some());
         assert!(manager.read_attribute::<Temperature>(t, 2)?.is_some());
 
@@ -353,21 +357,21 @@ fn setup_manager() -> AttrStorageManager {
 fn test_merge_vertex_attributes() {
     let manager = setup_manager();
     // Set initial values
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager.write_attribute(t, 0, Temperature::from(20.0))?;
         manager.write_attribute(t, 1, Temperature::from(30.0))?;
 
         Ok(())
     });
 
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager
             .merge_attributes(t, OrbitPolicy::Vertex, 2, 0, 1)
             .map_err(|_| StmError::Failure)
     });
 
     // Verify merged result
-    let merged = atomically(|t| manager.read_attribute::<Temperature>(t, 2));
+    let merged = atomically(&manager, |t| manager.read_attribute::<Temperature>(t, 2));
     assert!(merged.is_some());
     assert_eq!(merged.unwrap(), Temperature::from(25.0));
 }
@@ -377,16 +381,18 @@ fn test_split_vertex_attributes() {
     let manager = setup_manager();
 
     // Set initial value
-    atomically(|t| manager.write_attribute(t, 0, Temperature::from(20.0)));
+    atomically(&manager, |t| {
+        manager.write_attribute(t, 0, Temperature::from(20.0))
+    });
 
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager
             .split_attributes(t, OrbitPolicy::Vertex, 1, 2, 0)
             .map_err(|_| StmError::Failure)
     });
 
     // Verify split results
-    atomically(|t| {
+    atomically(&manager, |t| {
         let split1 = manager.read_attribute::<Temperature>(t, 1)?;
         let split2 = manager.read_attribute::<Temperature>(t, 2)?;
 
@@ -403,9 +409,11 @@ fn test_split_vertex_attributes() {
 fn test_write_attribute() {
     let manager = setup_manager();
 
-    atomically(|t| manager.write_attribute(t, 0, Temperature::from(25.0)));
+    atomically(&manager, |t| {
+        manager.write_attribute(t, 0, Temperature::from(25.0))
+    });
 
-    let value = atomically(|t| manager.read_attribute::<Temperature>(t, 0));
+    let value = atomically(&manager, |t| manager.read_attribute::<Temperature>(t, 0));
     assert!(value.is_some());
     assert_eq!(value.unwrap().val, 25.0);
 }
@@ -415,9 +423,11 @@ fn test_read_attribute() {
     let manager = setup_manager();
 
     // Set initial value
-    atomically(|t| manager.write_attribute(t, 0, Temperature::from(25.0)));
+    atomically(&manager, |t| {
+        manager.write_attribute(t, 0, Temperature::from(25.0))
+    });
 
-    let value = atomically(|t| manager.read_attribute::<Temperature>(t, 0));
+    let value = atomically(&manager, |t| manager.read_attribute::<Temperature>(t, 0));
 
     assert!(value.is_some());
     assert_eq!(value.unwrap().val, 25.0);
@@ -428,14 +438,16 @@ fn test_remove_attribute() {
     let manager = setup_manager();
 
     // Set initial value
-    atomically(|t| manager.write_attribute(t, 0, Temperature::from(25.0)));
+    atomically(&manager, |t| {
+        manager.write_attribute(t, 0, Temperature::from(25.0))
+    });
 
-    let removed_value = atomically(|t| manager.remove_attribute::<Temperature>(t, 0));
+    let removed_value = atomically(&manager, |t| manager.remove_attribute::<Temperature>(t, 0));
 
     assert!(removed_value.is_some());
     assert_eq!(removed_value.unwrap().val, 25.0);
 
-    let value = atomically(|t| manager.read_attribute::<Temperature>(t, 0));
+    let value = atomically(&manager, |t| manager.read_attribute::<Temperature>(t, 0));
     assert!(value.is_none());
 }
 
@@ -444,20 +456,20 @@ fn test_merge_attribute() {
     let manager = setup_manager();
 
     // Set initial values
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager.write_attribute(t, 0, Temperature::from(20.0))?;
         manager.write_attribute(t, 1, Temperature::from(30.0))?;
 
         Ok(())
     });
 
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager
             .merge_attribute::<Temperature>(t, 2, 0, 1)
             .map_err(|_| StmError::Failure)
     });
 
-    let merged = atomically(|t| manager.read_attribute::<Temperature>(t, 2));
+    let merged = atomically(&manager, |t| manager.read_attribute::<Temperature>(t, 2));
     assert!(merged.is_some());
     assert_eq!(merged.unwrap().val, 25.0); // Assuming merge averages values
 }
@@ -467,15 +479,17 @@ fn test_split_attribute() {
     let manager = setup_manager();
 
     // Set initial value
-    atomically(|t| manager.write_attribute(t, 0, Temperature::from(20.0)));
+    atomically(&manager, |t| {
+        manager.write_attribute(t, 0, Temperature::from(20.0))
+    });
 
-    atomically(|t| {
+    atomically(&manager, |t| {
         manager
             .split_attribute::<Temperature>(t, 1, 2, 0)
             .map_err(|_| StmError::Failure)
     });
 
-    atomically(|t| {
+    atomically(&manager, |t| {
         let split1 = manager.read_attribute::<Temperature>(t, 1)?;
         let split2 = manager.read_attribute::<Temperature>(t, 2)?;
 
@@ -493,9 +507,12 @@ fn test_attribute_operations_with_failed_txtion() {
     let manager = setup_manager();
 
     // Set initial value
-    atomically(|t| manager.write_attribute(t, 0, Temperature::from(25.0)));
+    atomically(&manager, |t| {
+        manager.write_attribute(t, 0, Temperature::from(25.0))
+    });
 
     let _: Option<()> = Transaction::with_control(
+        &manager,
         |_err| TransactionControl::Abort,
         |t| {
             manager.write_attribute(t, 0, Temperature::from(30.0))?;
@@ -506,7 +523,7 @@ fn test_attribute_operations_with_failed_txtion() {
     );
 
     // Verify original values remained unchanged
-    atomically(|t| {
+    atomically(&manager, |t| {
         let value0 = manager.read_attribute::<Temperature>(t, 0)?;
         let value1 = manager.read_attribute::<Temperature>(t, 1)?;
 
@@ -552,7 +569,7 @@ macro_rules! generate_sparse {
     ($name: ident) => {
         #[allow(unused_mut)]
         let mut $name = AttrSparseVec::<Temperature>::new(10);
-        atomically(|t| {
+        atomically(&$name, |t| {
             $name.write(t, 0, Temperature::from(273.0))?;
             $name.write(t, 1, Temperature::from(275.0))?;
             $name.write(t, 2, Temperature::from(277.0))?;
@@ -572,11 +589,11 @@ macro_rules! generate_sparse {
 fn sparse_vec_n_attributes() {
     generate_sparse!(storage);
     assert_eq!(storage.n_attributes(), 10);
-    let _ = atomically(|t| storage.remove(t, 3));
+    let _ = atomically(&storage, |t| storage.remove(t, 3));
     assert_eq!(storage.n_attributes(), 9);
     // extend does not affect the number of attributes
     storage.extend(10);
-    assert!(atomically(|t| storage.read(t, 15)).is_none());
+    assert!(atomically(&storage, |t| storage.read(t, 15)).is_none());
     assert_eq!(storage.n_attributes(), 9);
 }
 
@@ -584,22 +601,24 @@ fn sparse_vec_n_attributes() {
 fn sparse_vec_merge() {
     generate_sparse!(storage);
     assert_eq!(
-        atomically(|t| storage.read(t, 3)),
+        atomically(&storage, |t| storage.read(t, 3)),
         Some(Temperature::from(279.0))
     );
     assert_eq!(
-        atomically(|t| storage.read(t, 6)),
+        atomically(&storage, |t| storage.read(t, 6)),
         Some(Temperature::from(285.0))
     );
     assert_eq!(
-        atomically(|t| storage.read(t, 8)),
+        atomically(&storage, |t| storage.read(t, 8)),
         Some(Temperature::from(289.0))
     );
-    atomically(|t| storage.merge(t, 8, 3, 6).map_err(|_| StmError::Failure));
-    assert_eq!(atomically(|t| storage.read(t, 3)), None);
-    assert_eq!(atomically(|t| storage.read(t, 6)), None);
+    atomically(&storage, |t| {
+        storage.merge(t, 8, 3, 6).map_err(|_| StmError::Failure)
+    });
+    assert_eq!(atomically(&storage, |t| storage.read(t, 3)), None);
+    assert_eq!(atomically(&storage, |t| storage.read(t, 6)), None);
     assert_eq!(
-        atomically(|t| storage.read(t, 8)),
+        atomically(&storage, |t| storage.read(t, 8)),
         Some(Temperature::from(282.0))
     );
 }
@@ -608,35 +627,39 @@ fn sparse_vec_merge() {
 fn sparse_vec_merge_undefined() {
     generate_sparse!(storage);
     assert_eq!(
-        atomically(|t| storage.remove(t, 3)),
+        atomically(&storage, |t| storage.remove(t, 3)),
         Some(Temperature::from(279.0))
     );
     assert_eq!(
-        atomically(|t| storage.remove(t, 6)),
+        atomically(&storage, |t| storage.remove(t, 6)),
         Some(Temperature::from(285.0))
     );
     assert_eq!(
-        atomically(|t| storage.remove(t, 8)),
+        atomically(&storage, |t| storage.remove(t, 8)),
         Some(Temperature::from(289.0))
     );
     // merge from two undefined value
-    atomically(|t| storage.merge(t, 8, 3, 6).map_err(|_| StmError::Failure));
-    assert_eq!(atomically(|t| storage.read(t, 3)), None);
-    assert_eq!(atomically(|t| storage.read(t, 6)), None);
+    atomically(&storage, |t| {
+        storage.merge(t, 8, 3, 6).map_err(|_| StmError::Failure)
+    });
+    assert_eq!(atomically(&storage, |t| storage.read(t, 3)), None);
+    assert_eq!(atomically(&storage, |t| storage.read(t, 6)), None);
     assert_eq!(
-        atomically(|t| storage.read(t, 8)),
+        atomically(&storage, |t| storage.read(t, 8)),
         Some(Temperature::from(0.0))
     );
     // merge from one undefined value
     assert_eq!(
-        atomically(|t| storage.read(t, 4)),
+        atomically(&storage, |t| storage.read(t, 4)),
         Some(Temperature::from(281.0))
     );
-    atomically(|t| storage.merge(t, 6, 3, 4).map_err(|_| StmError::Failure));
-    assert_eq!(atomically(|t| storage.read(t, 3)), None);
-    assert_eq!(atomically(|t| storage.read(t, 4)), None);
+    atomically(&storage, |t| {
+        storage.merge(t, 6, 3, 4).map_err(|_| StmError::Failure)
+    });
+    assert_eq!(atomically(&storage, |t| storage.read(t, 3)), None);
+    assert_eq!(atomically(&storage, |t| storage.read(t, 4)), None);
     assert_eq!(
-        atomically(|t| storage.read(t, 6)),
+        atomically(&storage, |t| storage.read(t, 6)),
         Some(Temperature::from(281.0 / 2.0))
     );
 }
@@ -645,39 +668,41 @@ fn sparse_vec_merge_undefined() {
 fn sparse_vec_split() {
     generate_sparse!(storage);
     assert_eq!(
-        atomically(|t| storage.remove(t, 3)),
+        atomically(&storage, |t| storage.remove(t, 3)),
         Some(Temperature::from(279.0))
     );
     assert_eq!(
-        atomically(|t| storage.remove(t, 6)),
+        atomically(&storage, |t| storage.remove(t, 6)),
         Some(Temperature::from(285.0))
     );
     assert_eq!(
-        atomically(|t| storage.read(t, 8)),
+        atomically(&storage, |t| storage.read(t, 8)),
         Some(Temperature::from(289.0))
     );
-    atomically(|t| storage.split(t, 3, 6, 8).map_err(|_| StmError::Failure));
+    atomically(&storage, |t| {
+        storage.split(t, 3, 6, 8).map_err(|_| StmError::Failure)
+    });
     assert_eq!(
-        atomically(|t| storage.read(t, 3)),
+        atomically(&storage, |t| storage.read(t, 3)),
         Some(Temperature::from(289.0))
     );
     assert_eq!(
-        atomically(|t| storage.read(t, 6)),
+        atomically(&storage, |t| storage.read(t, 6)),
         Some(Temperature::from(289.0))
     );
-    assert_eq!(atomically(|t| storage.read(t, 8)), None);
+    assert_eq!(atomically(&storage, |t| storage.read(t, 8)), None);
 }
 
 #[test]
 fn sparse_vec_read_set_read() {
     generate_sparse!(storage);
     assert_eq!(
-        atomically(|t| storage.read(t, 3)),
+        atomically(&storage, |t| storage.read(t, 3)),
         Some(Temperature::from(279.0))
     );
-    atomically(|t| storage.write(t, 3, Temperature::from(280.0)));
+    atomically(&storage, |t| storage.write(t, 3, Temperature::from(280.0)));
     assert_eq!(
-        atomically(|t| storage.read(t, 3)),
+        atomically(&storage, |t| storage.read(t, 3)),
         Some(Temperature::from(280.0))
     );
 }
@@ -686,7 +711,7 @@ fn sparse_vec_read_set_read() {
 fn sparse_vec_remove() {
     generate_sparse!(storage);
     assert_eq!(
-        atomically(|t| storage.remove(t, 3)),
+        atomically(&storage, |t| storage.remove(t, 3)),
         Some(Temperature::from(279.0))
     );
 }
@@ -695,31 +720,31 @@ fn sparse_vec_remove() {
 fn sparse_vec_remove_remove() {
     generate_sparse!(storage);
     assert_eq!(
-        atomically(|t| storage.remove(t, 3)),
+        atomically(&storage, |t| storage.remove(t, 3)),
         Some(Temperature::from(279.0))
     );
-    assert!(atomically(|t| storage.remove(t, 3)).is_none());
+    assert!(atomically(&storage, |t| storage.remove(t, 3)).is_none());
 }
 
 #[test]
 fn sparse_vec_remove_read() {
     generate_sparse!(storage);
     assert_eq!(
-        atomically(|t| storage.remove(t, 3)),
+        atomically(&storage, |t| storage.remove(t, 3)),
         Some(Temperature::from(279.0))
     );
-    assert!(atomically(|t| storage.read(t, 3)).is_none());
+    assert!(atomically(&storage, |t| storage.read(t, 3)).is_none());
 }
 
 #[test]
 fn sparse_vec_remove_set() {
     generate_sparse!(storage);
     assert_eq!(
-        atomically(|t| storage.remove(t, 3)),
+        atomically(&storage, |t| storage.remove(t, 3)),
         Some(Temperature::from(279.0))
     );
-    atomically(|t| storage.write(t, 3, Temperature::from(280.0)));
-    assert!(atomically(|t| storage.read(t, 3)).is_some());
+    atomically(&storage, |t| storage.write(t, 3, Temperature::from(280.0)));
+    assert!(atomically(&storage, |t| storage.read(t, 3)).is_some());
 }
 
 // storage manager
@@ -728,7 +753,7 @@ macro_rules! generate_manager {
     ($name: ident) => {
         let mut $name = AttrStorageManager::default();
         $name.add_storage::<Temperature>(10);
-        atomically(|t| {
+        atomically(&$name, |t| {
             $name.write_attribute(t, 0, Temperature::from(273.0))?;
             $name.write_attribute(t, 1, Temperature::from(275.0))?;
             $name.write_attribute(t, 2, Temperature::from(277.0))?;
@@ -757,7 +782,7 @@ fn manager_extend() {
         manager.get_storage::<Temperature>().unwrap().n_attributes(),
         10
     );
-    atomically(|t| {
+    atomically(&manager, |t| {
         for id in 10..20 {
             manager.write_attribute(t, id, Temperature::from(273.0 + 2.0 * id as f32))?;
         }
@@ -777,13 +802,15 @@ fn manager_set_oob() {
         manager.get_storage::<Temperature>().unwrap().n_attributes(),
         10
     );
-    atomically(|t| manager.write_attribute(t, 15, Temperature::from(0.0))); // panic
+    atomically(&manager, |t| {
+        manager.write_attribute(t, 15, Temperature::from(0.0))
+    }); // panic
 }
 
 #[test]
 fn manager_read_set_read() {
     generate_manager!(manager);
-    atomically(|t| {
+    atomically(&manager, |t| {
         assert_eq!(
             manager.read_attribute(t, 3)?,
             Some(Temperature::from(279.0))
@@ -800,7 +827,7 @@ fn manager_read_set_read() {
 #[test]
 fn manager_vec_remove_remove() {
     generate_manager!(manager);
-    atomically(|t| {
+    atomically(&manager, |t| {
         assert_eq!(
             manager.remove_attribute(t, 3)?,
             Some(Temperature::from(279.0))
@@ -813,7 +840,7 @@ fn manager_vec_remove_remove() {
 #[test]
 fn manager_vec_remove_read() {
     generate_manager!(manager);
-    atomically(|t| {
+    atomically(&manager, |t| {
         assert_eq!(
             manager.remove_attribute(t, 3)?,
             Some(Temperature::from(279.0))
@@ -826,7 +853,7 @@ fn manager_vec_remove_read() {
 #[test]
 fn manager_vec_remove_set() {
     generate_manager!(manager);
-    atomically(|t| {
+    atomically(&manager, |t| {
         assert_eq!(
             manager.remove_attribute(t, 3)?,
             Some(Temperature::from(279.0))
@@ -840,7 +867,7 @@ fn manager_vec_remove_set() {
 #[test]
 fn manager_merge_attribute() {
     generate_manager!(manager);
-    atomically(|t| {
+    atomically(&manager, |t| {
         assert_eq!(
             manager.read_attribute(t, 3)?,
             Some(Temperature::from(279.0))
@@ -869,7 +896,7 @@ fn manager_merge_attribute() {
 #[test]
 fn manager_merge_undefined_attribute() {
     generate_manager!(manager);
-    atomically(|t| {
+    atomically(&manager, |t| {
         assert_eq!(
             manager.remove_attribute(t, 3)?,
             Some(Temperature::from(279.0))
@@ -910,7 +937,7 @@ fn manager_merge_undefined_attribute() {
 #[test]
 fn manager_split_attribute() {
     generate_manager!(manager);
-    atomically(|t| {
+    atomically(&manager, |t| {
         assert_eq!(
             manager.remove_attribute(t, 3)?,
             Some(Temperature::from(279.0))
@@ -952,7 +979,7 @@ fn manager_ordering() {
         manager.add_storage::<Weight>(4);
         manager.add_storage::<Color>(4);
 
-        atomically(|t| {
+        atomically(&manager, |t| {
             manager.write_attribute(t, 1, Temperature::from(20.0))?;
             manager.write_attribute(t, 3, Temperature::from(30.0))?;
 
@@ -978,7 +1005,7 @@ fn manager_ordering() {
         // attribute value of slot 1 should be None in any case
 
         let t1 = loom::thread::spawn(move || {
-            atomically(|t| {
+            atomically(&*c1, |t| {
                 c1.merge_attributes(t, OrbitPolicy::Vertex, 2, 1, 3)
                     .map_err(|_| StmError::Retry)?;
                 c1.merge_attributes(t, OrbitPolicy::Edge, 2, 1, 3)
@@ -990,7 +1017,7 @@ fn manager_ordering() {
         });
 
         let t2 = loom::thread::spawn(move || {
-            atomically(|t| {
+            atomically(&*c2, |t| {
                 c2.split_attributes(t, OrbitPolicy::Vertex, 2, 3, 2)
                     .map_err(|_| StmError::Retry)?;
                 c2.split_attributes(t, OrbitPolicy::Edge, 2, 3, 2)
@@ -1005,7 +1032,7 @@ fn manager_ordering() {
         t2.join().unwrap();
 
         // in both cases
-        let slot_1_is_empty = atomically(|t| {
+        let slot_1_is_empty = atomically(&*arc, |t| {
             Ok(arc.read_attribute::<Temperature>(t, 1)?.is_none()
                 && arc.read_attribute::<Weight>(t, 1)?.is_none()
                 && arc.read_attribute::<Length>(t, 1)?.is_none()
@@ -1013,7 +1040,7 @@ fn manager_ordering() {
         });
         assert!(slot_1_is_empty);
 
-        let p1 = atomically(|t| {
+        let p1 = atomically(&*arc, |t| {
             // path 1: merge before split
             let p1_2_temp = arc
                 .read_attribute::<Temperature>(t, 2)?
@@ -1054,7 +1081,7 @@ fn manager_ordering() {
                 && p1_3_col)
         });
 
-        let p2 = atomically(|t| {
+        let p2 = atomically(&*arc, |t| {
             // path 2: split before merge
             let p2_2_temp = arc
                 .read_attribute::<Temperature>(t, 2)?

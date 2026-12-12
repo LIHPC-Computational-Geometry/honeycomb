@@ -314,7 +314,7 @@ fn build_tet_tx() -> anyhow::Result<CMap3<f64>> {
     let map: CMap3<f64> = CMapBuilder::<3>::from_n_darts(12).build().unwrap(); // 3*4 darts
 
     // face z- (base)
-    atomically_with_err(|t| {
+    atomically_with_err(&map, |t| {
         map.link_tx::<1>(t, 1, 2)?;
         map.link_tx::<1>(t, 2, 3)?;
         map.link_tx::<1>(t, 3, 1)?;
@@ -349,7 +349,7 @@ fn build_tet_tx() -> anyhow::Result<CMap3<f64>> {
         assert_eq!(vertices.next(), Some(6));
         assert_eq!(vertices.next(), None);
 
-        let darts: Vec<_> = atomically(|t| {
+        let darts: Vec<_> = atomically(&map, |t| {
             Ok(map
                 .orbit_tx(t, OrbitPolicy::FaceLinear, 2)
                 .map(Result::unwrap)
@@ -358,7 +358,7 @@ fn build_tet_tx() -> anyhow::Result<CMap3<f64>> {
         assert_eq!(&darts, &[2, 3, 1]);
     }
 
-    atomically(|t| {
+    atomically(&map, |t| {
         map.write_vertex_tx(t, 1, (1.0, 0.0, 0.0))?;
         map.write_vertex_tx(t, 2, (0.0, 0.0, 0.0))?;
         map.write_vertex_tx(t, 3, (0.0, 0.5, 0.0))?;
@@ -376,7 +376,7 @@ fn sew_tets_tx() -> anyhow::Result<CMap3<f64>> {
 
     // Build a second tetrahedron (B)
     let _ = map.allocate_used_darts(12);
-    atomically_with_err(|t| {
+    atomically_with_err(&map, |t| {
         // face z- (base)
         map.link_tx::<1>(t, 13, 14)?;
         map.link_tx::<1>(t, 14, 15)?;
@@ -441,7 +441,7 @@ fn sew_tets_tx() -> anyhow::Result<CMap3<f64>> {
 
     // Sew both tetrahedrons along a face (C)
     assert_eq!(map.n_vertices(), 8);
-    atomically_with_err(|t| map.sew_tx::<3>(t, 10, 16))?;
+    atomically_with_err(&map, |t| map.sew_tx::<3>(t, 10, 16))?;
     assert_eq!(map.n_vertices(), 5);
 
     // this results in a quad-base pyramid
@@ -460,7 +460,7 @@ fn sew_tets_tx() -> anyhow::Result<CMap3<f64>> {
         // there should be 9 edges total; quad base pyramid (8) + the base split diagonal (1)
         assert_eq!(map.iter_edges().count(), 9);
 
-        let darts: Vec<_> = atomically(|t| {
+        let darts: Vec<_> = atomically(&map, |t| {
             Ok(map
                 .orbit_tx(t, OrbitPolicy::Face, 10)
                 .map(Result::unwrap)
@@ -482,7 +482,7 @@ fn unsew_tets_tx() -> anyhow::Result<()> {
     let map = sew_tets_tx().context("Failed to sew first tetrahedra")?;
 
     // this should get us back to the state before the first 3-sew
-    atomically_with_err(|t| map.unsew_tx::<3>(t, 10))?;
+    atomically_with_err(&map, |t| map.unsew_tx::<3>(t, 10))?;
     assert_eq!(map.n_vertices(), 8);
 
     {
@@ -497,7 +497,7 @@ fn unsew_tets_tx() -> anyhow::Result<()> {
         assert_eq!(vertices.next(), Some(18));
         assert_eq!(vertices.next(), None);
 
-        let darts: Vec<_> = atomically(|t| {
+        let darts: Vec<_> = atomically(&map, |t| {
             let mut tmp = Vec::with_capacity(3);
             for d in map.orbit_tx(t, OrbitPolicy::FaceLinear, 2) {
                 tmp.push(d?);
@@ -534,7 +534,7 @@ fn unsew_tets_tx() -> anyhow::Result<()> {
         assert_eq!(edges.next(), Some(21));
         assert_eq!(edges.next(), None);
 
-        let darts: Vec<_> = atomically(|t| {
+        let darts: Vec<_> = atomically(&map, |t| {
             let mut tmp = Vec::with_capacity(3);
             for d in map.orbit_tx(t, OrbitPolicy::Face, 10) {
                 tmp.push(d?);
@@ -545,7 +545,7 @@ fn unsew_tets_tx() -> anyhow::Result<()> {
         assert!(darts.contains(&10));
         assert!(darts.contains(&11));
         assert!(darts.contains(&12));
-        let darts: Vec<_> = atomically(|t| {
+        let darts: Vec<_> = atomically(&map, |t| {
             let mut tmp = Vec::with_capacity(3);
             for d in map.orbit_tx(t, OrbitPolicy::Face, 16) {
                 tmp.push(d?);
@@ -564,7 +564,7 @@ fn unsew_tets_tx() -> anyhow::Result<()> {
 #[test]
 fn merge_tets_into_pyramid_tx() -> anyhow::Result<()> {
     fn rebuild_edge(map: &CMap3<f64>, dart: DartIdType) -> anyhow::Result<()> {
-        atomically_with_err(|t| {
+        atomically_with_err(&map, |t| {
             let b3d = map.beta_tx::<3>(t, dart)?;
             let ld = map.beta_tx::<2>(t, dart)?;
             let rd = map.beta_tx::<2>(t, b3d)?;
@@ -580,7 +580,7 @@ fn merge_tets_into_pyramid_tx() -> anyhow::Result<()> {
     let map = sew_tets_tx().context("Failed to sew first tetrahedra")?;
 
     // Adjust shared vertices (D)
-    atomically(|t| {
+    atomically(&map, |t| {
         // this makes it a symmetrical square-base pyramid
         assert_eq!(
             map.write_vertex_tx(t, 3, (0.0, 1.0, 0.0))?,
@@ -608,7 +608,7 @@ fn merge_tets_into_pyramid_tx() -> anyhow::Result<()> {
     rebuild_edge(&map, 12)?;
 
     // delete old face components
-    atomically_with_err(|t| {
+    atomically_with_err(&map, |t| {
         map.unlink_tx::<1>(t, 10)?;
         map.unlink_tx::<1>(t, 11)?;
         map.unlink_tx::<1>(t, 12)?;
@@ -618,7 +618,7 @@ fn merge_tets_into_pyramid_tx() -> anyhow::Result<()> {
         Ok(())
     })?;
 
-    atomically_with_err(|t| {
+    atomically_with_err(&map, |t| {
         map.release_dart_tx(t, 10)?;
         map.release_dart_tx(t, 11)?;
         map.release_dart_tx(t, 12)?;
@@ -657,7 +657,7 @@ fn reserve_darts() {
     );
     assert!(map.reserve_darts(100).is_err());
     assert!(
-        atomically_with_err(|t| map.reserve_darts_from_tx(t, 10, 40))
+        atomically_with_err(&map, |t| map.reserve_darts_from_tx(t, 10, 40))
             .is_ok_and(|s| s.len() == 10 && *s.first().unwrap() == 40 && *s.last().unwrap() == 49)
     );
 }
@@ -801,9 +801,9 @@ mod one_sew {
         let map: CMap3<f64> = CMapBuilder::<3>::from_n_darts(2).build()?;
         map.write_vertex(2, (0.0, 1.0, 0.0));
 
-        atomically_with_err(|t| map.sew_tx::<1>(t, 1, 2))?;
+        atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 2))?;
 
-        atomically(|t| {
+        atomically(&map, |t| {
             assert_eq!(map.vertex_id_tx(t, 1)?, 1);
             assert_eq!(map.read_vertex_tx(t, 1)?, None);
             assert_eq!(map.vertex_id_tx(t, 2)?, 2);
@@ -823,9 +823,9 @@ mod one_sew {
             map.write_vertex(2, (0.0, 1.0, 0.0));
             map.write_vertex(3, (0.0, 0.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<1>(t, 1, 2))?;
+            atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 2))?;
 
-            atomically(|t| {
+            atomically(&map, |t| {
                 assert_eq!(map.vertex_id_tx(t, 1)?, 1);
                 assert_eq!(map.read_vertex_tx(t, 1)?, None);
                 assert_eq!(map.vertex_id_tx(t, 2)?, 2);
@@ -841,9 +841,9 @@ mod one_sew {
             map.write_vertex(2, (0.0, 0.0, 0.0));
             map.write_vertex(3, (0.0, 1.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<1>(t, 1, 3))?;
+            atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 3))?;
 
-            atomically(|t| {
+            atomically(&map, |t| {
                 assert_eq!(map.vertex_id_tx(t, 1)?, 1);
                 assert_eq!(map.read_vertex_tx(t, 1)?, None);
                 assert_eq!(map.vertex_id_tx(t, 2)?, 2);
@@ -865,9 +865,9 @@ mod one_sew {
             map.write_vertex(2, (0.0, 1.0, 0.0));
             map.write_vertex(3, (0.0, 0.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<1>(t, 1, 2))?;
+            atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 2))?;
 
-            atomically(|t| {
+            atomically(&map, |t| {
                 assert_eq!(map.vertex_id_tx(t, 1)?, 1);
                 assert_eq!(map.read_vertex_tx(t, 1)?, None);
                 assert_eq!(map.vertex_id_tx(t, 2)?, 2);
@@ -883,9 +883,9 @@ mod one_sew {
             map.write_vertex(2, (0.0, 0.0, 0.0));
             map.write_vertex(3, (0.0, 1.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<1>(t, 1, 3))?;
+            atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 3))?;
 
-            atomically(|t| {
+            atomically(&map, |t| {
                 assert_eq!(map.vertex_id_tx(t, 1)?, 1);
                 assert_eq!(map.read_vertex_tx(t, 1)?, None);
                 assert_eq!(map.vertex_id_tx(t, 2)?, 2);
@@ -910,9 +910,9 @@ mod one_sew {
             map.write_vertex(2, (0.0, 1.0, 0.0));
             map.write_vertex(3, (0.0, 0.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<1>(t, 1, 2))?;
+            atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 2))?;
 
-            atomically(|t| {
+            atomically(&map, |t| {
                 assert_eq!(map.vertex_id_tx(t, 1)?, 1);
                 assert_eq!(map.read_vertex_tx(t, 1)?, None);
                 assert_eq!(map.vertex_id_tx(t, 2)?, 2);
@@ -932,9 +932,9 @@ mod one_sew {
             map.write_vertex(2, (0.0, 0.0, 0.0));
             map.write_vertex(4, (0.0, 1.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<1>(t, 1, 4))?;
+            atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 4))?;
 
-            atomically(|t| {
+            atomically(&map, |t| {
                 assert_eq!(map.vertex_id_tx(t, 1)?, 1);
                 assert_eq!(map.read_vertex_tx(t, 1)?, None);
                 assert_eq!(map.vertex_id_tx(t, 2)?, 2);
@@ -954,9 +954,9 @@ mod one_sew {
             map.write_vertex(2, (0.0, 0.0, 0.0));
             map.write_vertex(3, (0.0, 1.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<1>(t, 1, 3))?;
+            atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 3))?;
 
-            atomically(|t| {
+            atomically(&map, |t| {
                 assert_eq!(map.vertex_id_tx(t, 1)?, 1);
                 assert_eq!(map.read_vertex_tx(t, 1)?, None);
                 assert_eq!(map.vertex_id_tx(t, 2)?, 2);
@@ -978,7 +978,7 @@ mod one_sew {
         map.link::<2>(1, 3)?;
 
         assert!(
-            atomically_with_err(|t| map.sew_tx::<1>(t, 1, 2)).is_err_and(|e| matches!(
+            atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 2)).is_err_and(|e| matches!(
                 e,
                 SewError::FailedAttributeOp(AttributeError::InsufficientData(_, _))
             ))
@@ -988,7 +988,7 @@ mod one_sew {
         map.link::<3>(1, 4)?;
 
         assert!(
-            atomically_with_err(|t| map.sew_tx::<1>(t, 1, 2)).is_err_and(|e| matches!(
+            atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 2)).is_err_and(|e| matches!(
                 e,
                 SewError::FailedAttributeOp(AttributeError::InsufficientData(_, _))
             ))
@@ -997,7 +997,7 @@ mod one_sew {
         map.link::<2>(1, 3)?;
 
         assert!(
-            atomically_with_err(|t| map.sew_tx::<1>(t, 1, 2)).is_err_and(|e| matches!(
+            atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 2)).is_err_and(|e| matches!(
                 e,
                 SewError::FailedAttributeOp(AttributeError::InsufficientData(_, _))
             ))
@@ -1048,7 +1048,7 @@ mod two_sew {
         map.write_vertex(1, (0.0, 0.0, 0.0));
         map.write_vertex(2, (1.0, 1.0, 0.0));
 
-        atomically_with_err(|t| map.sew_tx::<2>(t, 1, 2))?;
+        atomically_with_err(&map, |t| map.sew_tx::<2>(t, 1, 2))?;
 
         assert_eq!(map.vertex_id(1), 1);
         assert_eq!(map.vertex_id(2), 2);
@@ -1074,7 +1074,7 @@ mod two_sew {
             map.write_vertex(3, (1.0, 1.0, 0.0));
             map.write_vertex(4, (0.0, 0.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<2>(t, 1, 2))?;
+            atomically_with_err(&map, |t| map.sew_tx::<2>(t, 1, 2))?;
 
             assert_eq!(map.vertex_id(1), 1);
             assert_eq!(map.vertex_id(2), 2);
@@ -1097,7 +1097,7 @@ mod two_sew {
             map.write_vertex(3, (0.0, 0.0, 0.0));
             map.write_vertex(4, (1.0, 1.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<2>(t, 3, 4))?;
+            atomically_with_err(&map, |t| map.sew_tx::<2>(t, 3, 4))?;
 
             assert_eq!(map.vertex_id(1), 1);
             assert_eq!(map.vertex_id(2), 2);
@@ -1126,7 +1126,7 @@ mod two_sew {
             map.write_vertex(3, (1.0, 1.0, 0.0));
             map.write_vertex(4, (0.0, 0.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<2>(t, 1, 2))?;
+            atomically_with_err(&map, |t| map.sew_tx::<2>(t, 1, 2))?;
 
             assert_eq!(map.vertex_id(1), 1);
             assert_eq!(map.vertex_id(2), 2);
@@ -1149,7 +1149,7 @@ mod two_sew {
             map.write_vertex(3, (0.0, 0.0, 0.0));
             map.write_vertex(4, (1.0, 1.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<2>(t, 3, 4))?;
+            atomically_with_err(&map, |t| map.sew_tx::<2>(t, 3, 4))?;
 
             assert_eq!(map.vertex_id(1), 1);
             assert_eq!(map.vertex_id(2), 2);
@@ -1182,7 +1182,7 @@ mod two_sew {
             map.write_vertex(3, (1.0, 1.0, 0.0));
             map.write_vertex(4, (0.0, 0.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<2>(t, 1, 2))?;
+            atomically_with_err(&map, |t| map.sew_tx::<2>(t, 1, 2))?;
 
             assert_eq!(map.vertex_id(1), 1);
             assert_eq!(map.vertex_id(2), 2);
@@ -1211,7 +1211,7 @@ mod two_sew {
             map.write_vertex(1, (1.0, 1.0, 0.0));
             map.write_vertex(2, (0.0, 0.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<2>(t, 5, 6))?;
+            atomically_with_err(&map, |t| map.sew_tx::<2>(t, 5, 6))?;
 
             assert_eq!(map.vertex_id(1), 1);
             assert_eq!(map.vertex_id(2), 2);
@@ -1240,7 +1240,7 @@ mod two_sew {
             map.write_vertex(3, (1.0, 1.0, 0.0));
             map.write_vertex(4, (0.0, 0.0, 0.0));
 
-            atomically_with_err(|t| map.sew_tx::<2>(t, 3, 4))?;
+            atomically_with_err(&map, |t| map.sew_tx::<2>(t, 3, 4))?;
 
             assert_eq!(map.vertex_id(1), 1);
             assert_eq!(map.vertex_id(2), 2);
@@ -1270,7 +1270,7 @@ mod two_sew {
             map.write_vertex(3, (1.0, 0.0, 0.0));
 
             assert!(
-                atomically_with_err(|t| map.sew_tx::<2>(t, 1, 2)).is_err_and(|e| matches!(
+                atomically_with_err(&map, |t| map.sew_tx::<2>(t, 1, 2)).is_err_and(|e| matches!(
                     e,
                     SewError::FailedAttributeOp(AttributeError::InsufficientData(_, _))
                 ))
@@ -1289,7 +1289,7 @@ mod two_sew {
             map.write_vertex(4, (1.0, 0.0, 0.0));
 
             assert!(
-                atomically_with_err(|t| map.sew_tx::<2>(t, 1, 2)).is_err_and(|e| matches!(
+                atomically_with_err(&map, |t| map.sew_tx::<2>(t, 1, 2)).is_err_and(|e| matches!(
                     e,
                     SewError::FailedAttributeOp(AttributeError::InsufficientData(_, _))
                 ))
@@ -1302,7 +1302,7 @@ mod two_sew {
     #[test]
     fn geom_err_bad_orientation() -> anyhow::Result<()> {
         let map: CMap3<f64> = CMap3::new(8);
-        atomically_with_err(|t| {
+        atomically_with_err(&map, |t| {
             map.link_tx::<1>(t, 1, 2)?;
             map.link_tx::<1>(t, 2, 3)?;
             map.link_tx::<1>(t, 3, 4)?;
@@ -1348,7 +1348,7 @@ mod three_sew {
         // new_vids = lds
         {
             let map: CMap3<f64> = CMap3::new(8);
-            atomically_with_err(|t| {
+            atomically_with_err(&map, |t| {
                 // map.link_tx
                 // ::<1>(t, 1, 2)?;
                 map.link_tx::<1>(t, 2, 3)?;
@@ -1372,7 +1372,7 @@ mod three_sew {
                 Ok(())
             })?;
 
-            atomically_with_err(|t| map.sew_tx::<3>(t, 1, 8))?;
+            atomically_with_err(&map, |t| map.sew_tx::<3>(t, 1, 8))?;
 
             assert_eq!(map.read_vertex(1).unwrap(), Vertex3(0.0, 0.0, 0.5));
             assert_eq!(map.read_vertex(2).unwrap(), Vertex3(1.0, 0.0, 0.0));
@@ -1383,7 +1383,7 @@ mod three_sew {
         // new_vids = rds
         {
             let map: CMap3<f64> = CMap3::new(8);
-            atomically_with_err(|t| {
+            atomically_with_err(&map, |t| {
                 // map.link_tx
                 // ::<1>(t, 1, 2)?;
                 map.link_tx::<1>(t, 2, 3)?;
@@ -1407,7 +1407,7 @@ mod three_sew {
                 Ok(())
             })?;
 
-            atomically_with_err(|t| map.sew_tx::<3>(t, 8, 1))?;
+            atomically_with_err(&map, |t| map.sew_tx::<3>(t, 8, 1))?;
 
             assert_eq!(map.read_vertex(1).unwrap(), Vertex3(0.0, 0.0, 0.5));
             assert_eq!(map.read_vertex(2).unwrap(), Vertex3(1.0, 0.0, 0.0));
@@ -1424,7 +1424,7 @@ mod three_sew {
         // new_vids = lds
         {
             let map: CMap3<f64> = CMap3::new(8);
-            atomically_with_err(|t| {
+            atomically_with_err(&map, |t| {
                 map.link_tx::<1>(t, 1, 2)?;
                 map.link_tx::<1>(t, 2, 3)?;
                 map.link_tx::<1>(t, 3, 4)?;
@@ -1446,7 +1446,7 @@ mod three_sew {
                 Ok(())
             })?;
 
-            atomically_with_err(|t| map.sew_tx::<3>(t, 1, 8))?;
+            atomically_with_err(&map, |t| map.sew_tx::<3>(t, 1, 8))?;
 
             assert_eq!(map.read_vertex(1).unwrap(), Vertex3(0.0, 0.0, 0.5));
             assert_eq!(map.read_vertex(2).unwrap(), Vertex3(1.0, 0.0, 0.5));
@@ -1456,7 +1456,7 @@ mod three_sew {
         // new_vids = rds
         {
             let map: CMap3<f64> = CMap3::new(8);
-            atomically_with_err(|t| {
+            atomically_with_err(&map, |t| {
                 map.link_tx::<1>(t, 1, 2)?;
                 map.link_tx::<1>(t, 2, 3)?;
                 map.link_tx::<1>(t, 3, 4)?;
@@ -1478,7 +1478,7 @@ mod three_sew {
                 Ok(())
             })?;
 
-            atomically_with_err(|t| map.sew_tx::<3>(t, 8, 1))?;
+            atomically_with_err(&map, |t| map.sew_tx::<3>(t, 8, 1))?;
 
             assert_eq!(map.read_vertex(1).unwrap(), Vertex3(0.0, 0.0, 0.5));
             assert_eq!(map.read_vertex(2).unwrap(), Vertex3(1.0, 0.0, 0.5));
@@ -1494,7 +1494,7 @@ mod three_sew {
         // new_vids = lds
         {
             let map: CMap3<f64> = CMap3::new(12);
-            atomically_with_err(|t| {
+            atomically_with_err(&map, |t| {
                 map.link_tx::<1>(t, 1, 2)?;
                 map.link_tx::<1>(t, 2, 3)?;
                 map.link_tx::<1>(t, 3, 4)?;
@@ -1520,7 +1520,7 @@ mod three_sew {
                 Ok(())
             })?;
 
-            atomically_with_err(|t| map.sew_tx::<3>(t, 1, 8))?;
+            atomically_with_err(&map, |t| map.sew_tx::<3>(t, 1, 8))?;
 
             assert_eq!(map.read_vertex(1).unwrap(), Vertex3(0.0, 0.0, 0.5));
             assert_eq!(map.read_vertex(2).unwrap(), Vertex3(1.0, 0.0, 0.5));
@@ -1530,7 +1530,7 @@ mod three_sew {
         // new_vids = rds
         {
             let map: CMap3<f64> = CMap3::new(12);
-            atomically_with_err(|t| {
+            atomically_with_err(&map, |t| {
                 map.link_tx::<1>(t, 1, 2)?;
                 map.link_tx::<1>(t, 2, 3)?;
                 map.link_tx::<1>(t, 3, 4)?;
@@ -1556,7 +1556,7 @@ mod three_sew {
                 Ok(())
             })?;
 
-            atomically_with_err(|t| map.sew_tx::<3>(t, 8, 1))?;
+            atomically_with_err(&map, |t| map.sew_tx::<3>(t, 8, 1))?;
 
             assert_eq!(map.read_vertex(1).unwrap(), Vertex3(0.0, 0.0, 0.5));
             assert_eq!(map.read_vertex(2).unwrap(), Vertex3(1.0, 0.0, 0.5));
@@ -1570,7 +1570,7 @@ mod three_sew {
     #[test]
     fn geom_missing_data() -> anyhow::Result<()> {
         let map: CMap3<f64> = CMap3::new(8);
-        atomically_with_err(|t| {
+        atomically_with_err(&map, |t| {
             map.link_tx::<1>(t, 1, 2)?;
             map.link_tx::<1>(t, 2, 3)?;
             map.link_tx::<1>(t, 3, 4)?;
@@ -1593,7 +1593,7 @@ mod three_sew {
         })?;
 
         assert!(
-            atomically_with_err(|t| map.sew_tx::<3>(t, 1, 8)).is_err_and(|e| matches!(
+            atomically_with_err(&map, |t| map.sew_tx::<3>(t, 1, 8)).is_err_and(|e| matches!(
                 e,
                 SewError::FailedAttributeOp(AttributeError::InsufficientData(_, _))
             ))
@@ -1605,7 +1605,7 @@ mod three_sew {
     #[test]
     fn geom_bad_orientation() -> anyhow::Result<()> {
         let map: CMap3<f64> = CMap3::new(8);
-        atomically_with_err(|t| {
+        atomically_with_err(&map, |t| {
             map.link_tx::<1>(t, 1, 2)?;
             map.link_tx::<1>(t, 2, 3)?;
             map.link_tx::<1>(t, 3, 4)?;
@@ -1702,7 +1702,7 @@ fn sew_ordering_with_txtions() {
         let (f1, f2) = (f.clone(), f.clone());
 
         let t1 = loom::thread::spawn(move || {
-            atomically(|t| {
+            atomically(&*m1, |t| {
                 f1.modify(t, |v| v + 1)?;
                 // this should be useless as the vertex is defined on this op
                 // we still have to pattern match because CMapError cannot be automatically
@@ -1719,7 +1719,7 @@ fn sew_ordering_with_txtions() {
         });
 
         let t2 = loom::thread::spawn(move || {
-            atomically(|t| {
+            atomically(&*m2, |t| {
                 f2.modify(t, |v| if v != 0 { v + 4 } else { v })?;
                 // if the first op landed, this won't create an error
                 // otherwise, we'll either fail the transaction or fail the merge
@@ -1739,7 +1739,7 @@ fn sew_ordering_with_txtions() {
         t2.join().unwrap();
 
         // all paths should result in the same topological result here
-        let (v2, v3, v5) = atomically(|t| {
+        let (v2, v3, v5) = atomically(&*arc, |t| {
             Ok((
                 arc.remove_vertex_tx(t, 2)?,
                 arc.remove_vertex_tx(t, 3)?,
@@ -1750,7 +1750,7 @@ fn sew_ordering_with_txtions() {
         assert!(v3.is_none());
         assert!(v5.is_none());
         assert_eq!(arc.orbit(OrbitPolicy::Vertex, 2).count(), 3);
-        atomically(|t| {
+        atomically(&*arc, |t| {
             assert!(arc.read_vertex_tx(t, 2)?.is_none());
             assert!(arc.read_vertex_tx(t, 3)?.is_none());
             assert!(arc.read_vertex_tx(t, 5)?.is_none());
@@ -1836,7 +1836,7 @@ fn unsew_ordering_with_txtions() {
         let mut map: CMap3<f64> = CMap3::new(5);
         map.attributes.add_storage::<Weight>(6);
 
-        let res = atomically_with_err(|t| {
+        let res = atomically_with_err(&map, |t| {
             map.link_tx::<2>(t, 1, 2)?;
             map.link_tx::<2>(t, 3, 4)?;
             map.link_tx::<1>(t, 1, 3)?;
@@ -1855,7 +1855,7 @@ fn unsew_ordering_with_txtions() {
         // this will result in different weights, defined on IDs 2, 3, and 5
 
         let t1 = loom::thread::spawn(move || {
-            atomically(|t| {
+            atomically(&*m1, |t| {
                 if let Err(e) = m1.unsew_tx::<1>(t, 1) {
                     match e {
                         TransactionError::Stm(e) => Err(e),
@@ -1868,7 +1868,7 @@ fn unsew_ordering_with_txtions() {
         });
 
         let t2 = loom::thread::spawn(move || {
-            atomically(|t| {
+            atomically(&*m2, |t| {
                 if let Err(e) = m2.unsew_tx::<2>(t, 3) {
                     match e {
                         TransactionError::Stm(e) => Err(e),
@@ -1886,7 +1886,7 @@ fn unsew_ordering_with_txtions() {
         // all paths should result in the same topological result here
 
         // We don't check for exact values here as they might differ based on execution order
-        let (w2, w3, w5) = atomically(|t| {
+        let (w2, w3, w5) = atomically(&*arc, |t| {
             Ok((
                 arc.remove_attribute_tx::<Weight>(t, 2)?,
                 arc.remove_attribute_tx::<Weight>(t, 3)?,
@@ -1896,7 +1896,7 @@ fn unsew_ordering_with_txtions() {
         assert!(w2.is_some());
         assert!(w3.is_some());
         assert!(w5.is_some());
-        atomically(|t| {
+        atomically(&*arc, |t| {
             assert!(arc.read_attribute_tx::<Weight>(t, 2)?.is_none());
             assert!(arc.read_attribute_tx::<Weight>(t, 3)?.is_none());
             assert!(arc.read_attribute_tx::<Weight>(t, 5)?.is_none());

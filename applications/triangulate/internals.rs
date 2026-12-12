@@ -31,7 +31,7 @@ pub fn earclip_cells<T: CoordsFloat>(map: &mut CMap2<T>) {
         .collect();
 
     for (face_id, new_darts) in faces.iter().zip(dart_slices.iter()) {
-        let _ = atomically_with_err(|t| earclip_cell_countercw(t, map, *face_id, new_darts));
+        let _ = atomically_with_err(map, |t| earclip_cell_countercw(t, map, *face_id, new_darts));
     }
 }
 
@@ -60,6 +60,6 @@ pub fn fan_cells<T: CoordsFloat>(map: &mut CMap2<T>) {
         .collect();
 
     for (face_id, new_darts) in faces.iter().zip(dart_slices.iter()) {
-        let _ = atomically_with_err(|t| fan_cell(t, map, *face_id, new_darts));
+        let _ = atomically_with_err(map, |t| fan_cell(t, map, *face_id, new_darts));
     }
 }

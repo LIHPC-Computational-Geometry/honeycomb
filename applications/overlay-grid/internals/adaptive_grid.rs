@@ -54,7 +54,7 @@ pub fn refinement<T: CoordsFloat>(
 
     // Start by refining one cell to initialize the process
     let dart = map.allocate_unused_darts(16);
-    let result = atomically(|trans| {
+    let result = atomically(map, |trans| {
         refine_cell_tx(trans, map, 1, geo_verts, dart).map_err(|_| StmError::Retry)
     });
     let to_refine = result.children[0];
@@ -112,19 +112,19 @@ pub fn refine_with_pairing<T: CoordsFloat>(
     // Mark the future unbalance
     let local_balance_pile = update_balance_pile_for_neighbors(face1, face2, face3, face4, map);
 
-    let result1 = atomically(|trans| {
+    let result1 = atomically(map, |trans| {
         refine_cell_tx(trans, map, face1, geo_verts, start_dart).map_err(|_| StmError::Retry)
     });
 
-    let result2 = atomically(|trans| {
+    let result2 = atomically(map, |trans| {
         refine_cell_tx(trans, map, face2, geo_verts, start_dart + 16).map_err(|_| StmError::Retry)
     });
 
-    let result3 = atomically(|trans| {
+    let result3 = atomically(map, |trans| {
         refine_cell_tx(trans, map, face3, geo_verts, start_dart + 32).map_err(|_| StmError::Retry)
     });
 
-    let result4 = atomically(|trans| {
+    let result4 = atomically(map, |trans| {
         refine_cell_tx(trans, map, face4, geo_verts, start_dart + 48).map_err(|_| StmError::Retry)
     });
 

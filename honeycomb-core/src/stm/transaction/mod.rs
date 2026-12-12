@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
+use super::SserpTarget;
 use super::result::{
     StmClosureResult, StmError, TransactionClosureResult, TransactionError, TransactionResult,
 };
@@ -119,24 +120,26 @@ pub struct Transaction {
 
 /// Public API
 impl Transaction {
-    /// Run a function with a transaction.
+    /// Run a function with a transaction scoped to `target`.
     ///
     /// Equivalent to [`atomically`][super::atomically].
-    pub fn with<T, F>(f: F) -> T
+    pub fn with<M, T, F>(target: &M, f: F) -> T
     where
+        M: SserpTarget + ?Sized,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
     {
-        match Transaction::with_control(|_| TransactionControl::Retry, f) {
+        match Transaction::with_control(target, |_| TransactionControl::Retry, f) {
             Some(t) => t,
             None => unreachable!(),
         }
     }
 
-    /// Run a function with a transaction controlled by `control`.
+    /// Run a function with a transaction scoped to `target` and controlled by `control`.
     ///
     /// `control` can steer the control flow and abort early on retry/failure signals.
-    pub fn with_control<T, F, C>(mut control: C, f: F) -> Option<T>
+    pub fn with_control<M, T, F, C>(_target: &M, mut control: C, f: F) -> Option<T>
     where
+        M: SserpTarget + ?Sized,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
         C: FnMut(StmError) -> TransactionControl,
     {
@@ -161,13 +164,14 @@ impl Transaction {
         }
     }
 
-    /// Run a fallible function with a transaction.
+    /// Run a fallible function with a transaction scoped to `target`.
     ///
     /// The transaction is retried until it validates or is explicitly aborted via
     /// [`abort`][super::abort].
     #[allow(clippy::missing_errors_doc)]
-    pub fn with_err<T, F, E>(f: F) -> Result<T, E>
+    pub fn with_err<M, T, F, E>(_target: &M, f: F) -> Result<T, E>
     where
+        M: SserpTarget + ?Sized,
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
     {
         let _guard = TransactionGuard::new();
@@ -188,12 +192,17 @@ impl Transaction {
         }
     }
 
-    /// Run a fallible function with a transaction controlled by `control`.
+    /// Run a fallible function with a transaction scoped to `target` and controlled by `control`.
     ///
     /// Returns a [`TransactionResult`] indicating validation, user-level cancellation, or
     /// control-flow abandonment.
-    pub fn with_control_and_err<T, F, C, E>(mut control: C, f: F) -> TransactionResult<T, E>
+    pub fn with_control_and_err<M, T, F, C, E>(
+        _target: &M,
+        mut control: C,
+        f: F,
+    ) -> TransactionResult<T, E>
     where
+        M: SserpTarget + ?Sized,
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
         C: FnMut(StmError) -> TransactionControl,
     {
@@ -219,24 +228,31 @@ impl Transaction {
         }
     }
 
-    /// Run a function with a transaction and return collected [`TransactionTallies`].
+    /// Run a function with a transaction scoped to `target` and return collected
+    /// [`TransactionTallies`].
     ///
     /// Equivalent to [`profile_atomically`][super::profile_atomically].
     #[cfg(feature = "profiling")]
-    pub fn profile_with<T, F>(f: F) -> (T, TransactionTallies)
+    pub fn profile_with<M, T, F>(target: &M, f: F) -> (T, TransactionTallies)
     where
+        M: SserpTarget + ?Sized,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
     {
-        match Transaction::profile_with_control(|_| TransactionControl::Retry, f) {
+        match Transaction::profile_with_control(target, |_| TransactionControl::Retry, f) {
             (Some(t), tallies) => (t, tallies),
             (None, _) => unreachable!(),
         }
     }
 
-    /// Run a controlled transaction and return collected [`TransactionTallies`].
+    /// Run a controlled transaction scoped to `target` and return collected [`TransactionTallies`].
     #[cfg(feature = "profiling")]
-    pub fn profile_with_control<T, F, C>(mut control: C, f: F) -> (Option<T>, TransactionTallies)
+    pub fn profile_with_control<M, T, F, C>(
+        _target: &M,
+        mut control: C,
+        f: F,
+    ) -> (Option<T>, TransactionTallies)
     where
+        M: SserpTarget + ?Sized,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
         C: FnMut(StmError) -> TransactionControl,
     {
@@ -266,11 +282,12 @@ impl Transaction {
         }
     }
 
-    /// Run a fallible transaction and return collected [`TransactionTallies`].
+    /// Run a fallible transaction scoped to `target` and return collected [`TransactionTallies`].
     #[cfg(feature = "profiling")]
     #[allow(clippy::missing_errors_doc)]
-    pub fn profile_with_err<T, F, E>(f: F) -> (Result<T, E>, TransactionTallies)
+    pub fn profile_with_err<M, T, F, E>(_target: &M, f: F) -> (Result<T, E>, TransactionTallies)
     where
+        M: SserpTarget + ?Sized,
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
     {
         let _guard = TransactionGuard::new();
@@ -295,13 +312,16 @@ impl Transaction {
         }
     }
 
-    /// Run a controlled fallible transaction and return collected [`TransactionTallies`].
+    /// Run a controlled fallible transaction scoped to `target` and return collected
+    /// [`TransactionTallies`].
     #[cfg(feature = "profiling")]
-    pub fn profile_with_control_and_err<T, F, C, E>(
+    pub fn profile_with_control_and_err<M, T, F, C, E>(
+        _target: &M,
         mut control: C,
         f: F,
     ) -> (TransactionResult<T, E>, TransactionTallies)
     where
+        M: SserpTarget + ?Sized,
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
         C: FnMut(StmError) -> TransactionControl,
     {

@@ -36,7 +36,7 @@ fn main() {
                     let _ = map.link::<2>(dsplit1, dsplit2); // infallible
 
                     // internal (un)sews can fail, so we retry until success
-                    while atomically_with_err(|trans| {
+                    while atomically_with_err(&map, |trans| {
                         map.unsew::<1>(trans, dbefore1)?;
                         map.unsew::<1>(trans, dbefore2)?;
                         map.sew::<1>(trans, dsplit1, dafter1)?;

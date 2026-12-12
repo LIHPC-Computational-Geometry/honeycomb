@@ -256,6 +256,7 @@ fn process_outer_edge<T: CoordsFloat>(
     [nd1, nd2, nd3, _, _, _]: [DartIdType; 6],
 ) -> TransactionResult<(), SewError> {
     Transaction::with_control_and_err(
+        map,
         |_| {
             *n_retry += 1;
             TransactionControl::Retry
@@ -272,6 +273,7 @@ fn process_inner_edge<T: CoordsFloat>(
     nds: [DartIdType; 6],
 ) -> TransactionResult<(), SewError> {
     Transaction::with_control_and_err(
+        map,
         |_| {
             *n_retry += 1;
             TransactionControl::Retry
