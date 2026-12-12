@@ -1,12 +1,10 @@
 //! 1D sew implementations
 
-use fast_stm::abort;
-
 use crate::{
     attributes::UnknownAttributeStorage,
     cmap::{CMap3, DartIdType, LinkError, NULL_DART_ID, OrbitPolicy, SewError},
     geometry::CoordsFloat,
-    stm::{Transaction, TransactionClosureResult, try_or_coerce},
+    stm::{Transaction, TransactionClosureResult, abort, try_or_coerce},
 };
 
 #[doc(hidden)]

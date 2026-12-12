@@ -7,11 +7,10 @@ use std::any::{Any, type_name};
 use std::fmt::Debug;
 
 use downcast_rs::{Downcast, impl_downcast};
-use fast_stm::TransactionClosureResult;
 
 use crate::attributes::AttributeError;
 use crate::cmap::{DartIdType, OrbitPolicy};
-use crate::stm::{StmClosureResult, Transaction};
+use crate::stm::{StmClosureResult, Transaction, TransactionClosureResult};
 
 /// # Generic attribute trait
 ///

@@ -2,11 +2,9 @@ mod one;
 mod three;
 mod two;
 
-use fast_stm::atomically_with_err;
-
 use crate::cmap::{CMap3, DartIdType, LinkError};
 use crate::geometry::CoordsFloat;
-use crate::stm::{Transaction, TransactionClosureResult};
+use crate::stm::{Transaction, TransactionClosureResult, atomically_with_err};
 
 /// # **Link operations**
 impl<T: CoordsFloat> CMap3<T> {
