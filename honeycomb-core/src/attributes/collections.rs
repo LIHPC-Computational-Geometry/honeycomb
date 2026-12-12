@@ -33,6 +33,7 @@ pub struct AttrSparseVec<T: AttributeBind + AttributeUpdate> {
 }
 
 impl<A: AttributeBind + AttributeUpdate> AttrSparseVec<A> {
+    #[allow(dead_code)]
     pub(crate) fn set_atomic(&self, id: usize, val: A) {
         self.data[id].write_atomic(Some(val));
     }

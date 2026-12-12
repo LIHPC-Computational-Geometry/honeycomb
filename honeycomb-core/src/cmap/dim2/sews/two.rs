@@ -1,4 +1,3 @@
-use crate::attributes::{AttributeStorage, UnknownAttributeStorage};
 use crate::cmap::{CMap2, DartIdType, EdgeIdType, NULL_DART_ID, OrbitPolicy, SewError};
 use crate::geometry::CoordsFloat;
 use crate::stm::{Transaction, TransactionClosureResult, abort, try_or_coerce};

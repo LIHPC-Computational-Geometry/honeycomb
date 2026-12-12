@@ -1,12 +1,14 @@
 //! SSER+ transaction execution, logging, validation, and commit implementation.
 
+use std::any::Any;
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustc_hash::FxHashMap;
 
-use crate::cmap::DartIdType;
+use crate::cmap::{DartIdType, VertexIdType};
+use crate::geometry::{Vertex2, Vertex3};
 
 use super::SserpTarget;
 use super::meta::{MAX_TIMESTAMP, is_locked, timestamp_of};
@@ -114,6 +116,8 @@ pub enum SlotKey {
     },
     /// Unused dart flag slot.
     Unused(DartIdType),
+    /// Built-in 2D or 3D vertex slot.
+    Vertex(VertexIdType),
     /// Standalone lockless primitive control block (keyed by address).
     StandalonePrim(usize),
     /// Standalone generic `TVar<T>` control block (keyed by address).
@@ -126,6 +130,16 @@ pub enum WritePayload {
     Beta(DartIdType),
     /// Buffered unused dart flag.
     Unused(bool),
+    /// Buffered 2D `f32` vertex (inline, zero heap allocation).
+    Vertex2F32(Option<Vertex2<f32>>),
+    /// Buffered 2D `f64` vertex (inline, zero heap allocation).
+    Vertex2F64(Option<Vertex2<f64>>),
+    /// Buffered 3D `f32` vertex (inline, zero heap allocation).
+    Vertex3F32(Option<Vertex3<f32>>),
+    /// Buffered 3D `f64` vertex (inline, zero heap allocation).
+    Vertex3F64(Option<Vertex3<f64>>),
+    /// Fallback boxed vertex payload for non-`f32`/`f64` `CoordsFloat` implementations.
+    VertexAny(Box<dyn Any + Send + Sync>),
     /// Raw 64-bit primitive payload for a standalone primitive variable.
     StandalonePrim(u64),
     /// Shared type-erased payload for a standalone generic `TVar<T>`.

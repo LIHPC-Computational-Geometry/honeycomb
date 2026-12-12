@@ -4,9 +4,7 @@
 //! map. This includes operations regarding vertices as well as (in the future) user-defined
 //! generic attributes
 
-use crate::attributes::{
-    AttributeBind, AttributeStorage, AttributeUpdate, UnknownAttributeStorage,
-};
+use crate::attributes::{AttributeBind, AttributeUpdate};
 use crate::cmap::{CMap3, VertexIdType};
 use crate::geometry::{CoordsFloat, Vertex3};
 use crate::stm::{StmClosureResult, Transaction, atomically};

@@ -6,12 +6,12 @@
 #[cfg(feature = "par-internals")]
 use rayon::prelude::*;
 
-use crate::attributes::{AttrSparseVec, AttrStorageManager, UnknownAttributeStorage};
+use crate::attributes::AttrStorageManager;
 use crate::cmap::{
     DartIdType, DartReleaseError, DartReservationError,
-    components::{betas::BetaFunctions, unused::UnusedDarts},
+    components::{betas::BetaFunctions, unused::UnusedDarts, vertices::VertexStorage2},
 };
-use crate::geometry::{CoordsFloat, Vertex2};
+use crate::geometry::CoordsFloat;
 use crate::stm::{
     SlotKey, SserpTarget, StmClosureResult, Transaction, TransactionClosureResult, WritePayload,
     abort, atomically, atomically_with_err,
@@ -134,7 +134,7 @@ pub struct CMap2<T: CoordsFloat> {
     /// List of vertices making up the represented mesh
     pub(super) attributes: AttrStorageManager,
     /// List of vertices making up the represented mesh
-    pub(super) vertices: AttrSparseVec<Vertex2<T>>,
+    pub(super) vertices: VertexStorage2<T>,
     /// List of free darts identifiers, i.e. empty spots
     /// in the current dart list
     pub(super) unused_darts: UnusedDarts,
@@ -152,6 +152,7 @@ impl<T: CoordsFloat> SserpTarget for CMap2<T> {
         match *key {
             SlotKey::Beta { beta, dart } => self.betas.load_meta(beta, dart),
             SlotKey::Unused(dart) => self.unused_darts.load_meta(dart),
+            SlotKey::Vertex(vid) => self.vertices.load_meta(vid),
             _ => unreachable!("unsupported SlotKey for CMap2"),
         }
     }
@@ -164,6 +165,9 @@ impl<T: CoordsFloat> SserpTarget for CMap2<T> {
             (SlotKey::Unused(dart), WritePayload::Unused(val)) => {
                 self.unused_darts.commit_slot(dart, val, commit_ts);
             }
+            (SlotKey::Vertex(vid), payload) => {
+                self.vertices.commit_slot(vid, payload, commit_ts);
+            }
             _ => unreachable!("mismatched SlotKey and WritePayload for CMap2"),
         }
     }
@@ -172,6 +176,7 @@ impl<T: CoordsFloat> SserpTarget for CMap2<T> {
         match *key {
             SlotKey::Beta { beta, dart } => self.betas.unlock_slot(beta, dart, tx_id, prev_ts),
             SlotKey::Unused(dart) => self.unused_darts.unlock_slot(dart, tx_id, prev_ts),
+            SlotKey::Vertex(vid) => self.vertices.unlock_slot(vid, tx_id, prev_ts),
             _ => unreachable!("unsupported SlotKey for CMap2"),
         }
     }
@@ -206,7 +211,7 @@ impl<T: CoordsFloat> CMap2<T> {
     pub(crate) fn new(n_darts: usize) -> Self {
         Self {
             attributes: AttrStorageManager::default(),
-            vertices: AttrSparseVec::new(n_darts + 1),
+            vertices: VertexStorage2::new(n_darts + 1),
             unused_darts: UnusedDarts::new(n_darts + 1),
             betas: BetaFunctions::new(n_darts + 1),
             n_darts: n_darts + 1,
@@ -226,7 +231,7 @@ impl<T: CoordsFloat> CMap2<T> {
         attr_storage_manager.extend_storages(n_darts + 1);
         Self {
             attributes: attr_storage_manager,
-            vertices: AttrSparseVec::new(n_darts + 1),
+            vertices: VertexStorage2::new(n_darts + 1),
             unused_darts: UnusedDarts::new(n_darts + 1),
             betas: BetaFunctions::new(n_darts + 1),
             n_darts: n_darts + 1,

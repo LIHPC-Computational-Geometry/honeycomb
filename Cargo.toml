@@ -45,6 +45,8 @@ rustversion = "1.0.18"
 thiserror   = "2.0.18"
 
 # core
+atomic        = "0.6.1"
+bytemuck      = "1.25.2"
 criterion     = "0.7.0"
 downcast-rs   = "2.0.1"
 iai-callgrind = "0.16.1"

@@ -7,7 +7,7 @@
 use crate::cmap::{CMap2, VertexIdType};
 use crate::stm::{StmClosureResult, Transaction, atomically};
 use crate::{
-    attributes::{AttributeBind, AttributeStorage, AttributeUpdate, UnknownAttributeStorage},
+    attributes::{AttributeBind, AttributeUpdate},
     geometry::{CoordsFloat, Vertex2},
 };
 

@@ -1,7 +1,6 @@
 //! 1D sew implementations
 
 use crate::{
-    attributes::UnknownAttributeStorage,
     cmap::{CMap3, DartIdType, LinkError, NULL_DART_ID, OrbitPolicy, SewError},
     geometry::CoordsFloat,
     stm::{Transaction, TransactionClosureResult, abort, try_or_coerce},
