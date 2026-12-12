@@ -2086,19 +2086,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fast-stm"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cbc74db0c097dcc9f4643a23460b981c07b11ebef0da6a6389c9feb4cd980ac"
-dependencies = [
- "cfg-if",
- "parking_lot",
- "rustc-hash 2.1.3",
- "rustversion",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2633,10 +2620,10 @@ version = "0.12.0"
 dependencies = [
  "anyhow",
  "downcast-rs 2.0.2",
- "fast-stm",
  "itertools 0.15.0",
  "loom",
  "num-traits",
+ "parking_lot",
  "rayon",
  "rustc-hash 2.1.3",
  "rustversion",
