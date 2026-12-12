@@ -1,20 +1,21 @@
 //! Software Transactional Memory (STM) implementation for `honeycomb-core`.
 //!
-//! This module provides composable atomic operations built on two primitives:
-//! [`Transaction`] and [`TVar`].
+//! This module implements the disjoint-access parallel **SSER+** algorithm
+//! (Sutra et al., *Boosting Transactional Memory with Stricter Serializability*, 2018),
+//! guaranteeing opacity and strict serializability for composable map and standalone
+//! transactional operations.
 //!
 //! ## STM safety
 //!
-//! > **Note:** This implementation does not guarantee opacity. Live transactions can observe
-//! > inconsistent intermediate states, which are rejected on commit. Transactional closures
-//! > must account for this (e.g., avoid infinite loops on transiently inconsistent state) and
-//! > must not perform irreversible side effects.
-//!
+//! - Do not perform irreversible side effects (e.g. I/O) inside transactional closures;
+//!   failed attempts are transparently retried.
 //! - Do not handle [`StmError`] manually unless you know what you are doing; propagate with `?`.
 //! - Do not nest [`atomically`] calls; nested transactions panic at runtime. Instead, pass
 //!   `&mut Transaction` into inner helpers.
 //! - Do not mix external locks with transactions.
 
+mod meta;
+mod primitives;
 mod result;
 mod transaction;
 mod tvar;
@@ -22,10 +23,14 @@ mod tvar;
 #[cfg(test)]
 mod tests;
 
+pub use primitives::{
+    TBool, TChar, TF32, TF64, TI8, TI16, TI32, TI64, TIsize, TPtr, TU8, TU16, TU32, TU64, TUsize,
+    TransactionalVar,
+};
 pub use result::{
     StmClosureResult, StmError, TransactionClosureResult, TransactionError, TransactionResult,
 };
-pub use transaction::{Transaction, TransactionControl};
+pub use transaction::{SlotKey, Transaction, TransactionControl, WritePayload};
 pub use tvar::TVar;
 
 #[cfg(feature = "profiling")]
@@ -36,12 +41,55 @@ pub use transaction::TransactionTallies;
 /// Implemented by combinatorial maps ([`CMap2`][crate::cmap::CMap2],
 /// [`CMap3`][crate::cmap::CMap3]), attribute storages, and `()` for standalone
 /// transactional variables not associated with a map.
-pub trait SserpTarget {}
+pub trait SserpTarget {
+    /// Load the current SSER+ metadata word for a target-owned slot.
+    #[doc(hidden)]
+    fn load_meta(&self, _key: &SlotKey) -> u64 {
+        unreachable!("SserpTarget::load_meta called on unsupported slot")
+    }
+
+    /// Commit a buffered write payload to a target-owned slot and release its lock with `commit_ts`.
+    #[doc(hidden)]
+    fn commit_slot(&self, _key: &SlotKey, _payload: WritePayload, _commit_ts: u64) {
+        unreachable!("SserpTarget::commit_slot called on unsupported slot")
+    }
+
+    /// Release the write lock on a target-owned slot, restoring `prev_ts` on rollback.
+    #[doc(hidden)]
+    fn unlock_slot(&self, _key: &SlotKey, _tx_id: u64, _prev_ts: u64) {
+        unreachable!("SserpTarget::unlock_slot called on unsupported slot")
+    }
+}
 
 impl SserpTarget for () {}
 
-impl<M: SserpTarget + ?Sized> SserpTarget for &M {}
-impl<M: SserpTarget + ?Sized> SserpTarget for &mut M {}
+impl<M: SserpTarget> SserpTarget for &M {
+    fn load_meta(&self, key: &SlotKey) -> u64 {
+        (**self).load_meta(key)
+    }
+
+    fn commit_slot(&self, key: &SlotKey, payload: WritePayload, commit_ts: u64) {
+        (**self).commit_slot(key, payload, commit_ts);
+    }
+
+    fn unlock_slot(&self, key: &SlotKey, tx_id: u64, prev_ts: u64) {
+        (**self).unlock_slot(key, tx_id, prev_ts);
+    }
+}
+
+impl<M: SserpTarget> SserpTarget for &mut M {
+    fn load_meta(&self, key: &SlotKey) -> u64 {
+        (**self).load_meta(key)
+    }
+
+    fn commit_slot(&self, key: &SlotKey, payload: WritePayload, commit_ts: u64) {
+        (**self).commit_slot(key, payload, commit_ts);
+    }
+
+    fn unlock_slot(&self, key: &SlotKey, tx_id: u64, prev_ts: u64) {
+        (**self).unlock_slot(key, tx_id, prev_ts);
+    }
+}
 
 #[macro_export]
 #[doc(hidden)]
@@ -124,7 +172,7 @@ pub fn retry<T>() -> StmClosureResult<T> {
 /// Equivalent to [`Transaction::with`].
 pub fn atomically<M, T, F>(target: &M, f: F) -> T
 where
-    M: SserpTarget + ?Sized,
+    M: SserpTarget,
     F: Fn(&mut Transaction) -> StmClosureResult<T>,
 {
     Transaction::with(target, f)
@@ -136,7 +184,7 @@ where
 #[allow(clippy::missing_errors_doc)]
 pub fn atomically_with_err<M, T, E, F>(target: &M, f: F) -> Result<T, E>
 where
-    M: SserpTarget + ?Sized,
+    M: SserpTarget,
     F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
 {
     Transaction::with_err(target, f)
@@ -200,7 +248,7 @@ pub fn guard(cond: bool) -> StmClosureResult<()> {
 #[cfg(feature = "profiling")]
 pub fn profile_atomically<M, T, F>(target: &M, f: F) -> (T, TransactionTallies)
 where
-    M: SserpTarget + ?Sized,
+    M: SserpTarget,
     F: Fn(&mut Transaction) -> StmClosureResult<T>,
 {
     Transaction::profile_with(target, f)
@@ -214,7 +262,7 @@ pub fn profile_atomically_with_err<M, T, E, F>(
     f: F,
 ) -> (Result<T, E>, TransactionTallies)
 where
-    M: SserpTarget + ?Sized,
+    M: SserpTarget,
     F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
 {
     Transaction::profile_with_err(target, f)

@@ -1,20 +1,20 @@
-//! Transaction execution, logging, and commit implementation.
+//! SSER+ transaction execution, logging, validation, and commit implementation.
 
-pub(crate) mod log_var;
-
-use std::any::Any;
 use std::cell::Cell;
-use std::collections::hash_map::Entry;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustc_hash::FxHashMap;
 
 use super::SserpTarget;
+use super::meta::{MAX_TIMESTAMP, is_locked, timestamp_of};
+use super::primitives::{PrimControlBlock, TransactionalVar};
 use super::result::{
     StmClosureResult, StmError, TransactionClosureResult, TransactionError, TransactionResult,
 };
-use super::tvar::{TVar, VarControlBlock};
-use log_var::LogVar;
+use super::tvar::{ArcAny, GenericControlBlock};
+
+static NEXT_TRANSACTION_ID: AtomicU64 = AtomicU64::new(1);
 
 thread_local!(static TRANSACTION_RUNNING: Cell<bool> = const { Cell::new(false) });
 
@@ -98,24 +98,130 @@ impl std::iter::Sum for TransactionTallies {
     }
 }
 
-// -- Transactions
+// -- SSER+ register keys & payloads
 
-struct VarEntry {
-    ctrl: Arc<VarControlBlock>,
-    log: LogVar,
+/// Identifies any transactional slot accessed within a [`Transaction`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SlotKey {
+    /// Standalone lockless primitive control block (keyed by address).
+    StandalonePrim(usize),
+    /// Standalone generic `TVar<T>` control block (keyed by address).
+    StandaloneGeneric(usize),
 }
 
-type RegisterType = FxHashMap<*const VarControlBlock, VarEntry>;
+/// Owned write payload buffered in a [`Transaction`]'s write set.
+pub enum WritePayload {
+    /// Raw 64-bit primitive payload for a standalone primitive variable.
+    StandalonePrim(u64),
+    /// Shared type-erased payload for a standalone generic `TVar<T>`.
+    StandaloneGeneric(ArcAny),
+}
 
-/// Transaction tracks all the read and written variables to ensure atomicity.
-#[derive(Default)]
+#[doc(hidden)]
+pub enum StandaloneRef {
+    Prim(Arc<PrimControlBlock>),
+    Generic(Arc<GenericControlBlock>),
+}
+
+impl StandaloneRef {
+    #[inline]
+    fn load_meta_acquire(&self) -> u64 {
+        match self {
+            Self::Prim(ctrl) => ctrl.load_meta_acquire(),
+            Self::Generic(ctrl) => ctrl.load_meta_acquire(),
+        }
+    }
+
+    #[inline]
+    fn unlock_restore(&self, tx_id: u64, prev_ts: u64) {
+        match self {
+            Self::Prim(ctrl) => ctrl.unlock_restore(tx_id, prev_ts),
+            Self::Generic(ctrl) => ctrl.unlock_restore(tx_id, prev_ts),
+        }
+    }
+
+    #[inline]
+    fn commit_store(&self, payload: WritePayload, commit_ts: u64) {
+        match (self, payload) {
+            (Self::Prim(ctrl), WritePayload::StandalonePrim(raw)) => {
+                ctrl.commit_store(raw, commit_ts);
+            }
+            (Self::Generic(ctrl), WritePayload::StandaloneGeneric(val)) => {
+                ctrl.commit_store(val, commit_ts);
+            }
+            _ => unreachable!("mismatched StandaloneRef and WritePayload"),
+        }
+    }
+}
+
+struct ReadEntry {
+    timestamp: u64,
+    standalone: Option<StandaloneRef>,
+}
+
+struct WriteEntry {
+    payload: WritePayload,
+    prev_timestamp: u64,
+    standalone: Option<StandaloneRef>,
+}
+
+type ReadSet = FxHashMap<SlotKey, ReadEntry>;
+type WriteSet = FxHashMap<SlotKey, WriteEntry>;
+
+// -- Transaction
+
+/// SSER+ transaction tracking read timestamps and buffered writes to guarantee atomicity
+/// and opacity.
+///
+/// A `Transaction` is always constructed internally by [`Transaction::with`] (and its
+/// variants) scoped to an [`SserpTarget`] reference that outlives the transaction.
 pub struct Transaction {
-    /// Map from control block pointer identity to its kept-alive `Arc` and access log.
-    ///
-    /// Entries are sorted by pointer address during commit to prevent lock-order deadlocks.
-    vars: RegisterType,
+    id: u64,
+    clock: u64,
+    /// Non-owning pointer to the active [`SserpTarget`], valid strictly for the duration
+    /// of the enclosing `Transaction::with*` call (including `Drop`).
+    target: *const dyn SserpTarget,
+    reads: ReadSet,
+    writes: WriteSet,
     #[cfg(feature = "profiling")]
     tallies: TransactionTallies,
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        self.release_writes();
+    }
+}
+
+impl Transaction {
+    pub(crate) fn new<'a>(target: &'a dyn SserpTarget) -> Self {
+        let id = NEXT_TRANSACTION_ID.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            id != 0 && id <= MAX_TIMESTAMP,
+            "SSER+ transaction id overflow"
+        );
+        let raw: *const (dyn SserpTarget + 'a) = std::ptr::from_ref(target);
+        // SAFETY invariant: `Transaction::new` is crate-private and only invoked inside
+        // `Transaction::with*` (and unit tests) where `target` outlives `Self`, including `Drop`.
+        #[allow(clippy::transmute_ptr_to_ptr, clippy::missing_transmute_annotations)]
+        let target_ptr: *const (dyn SserpTarget + 'static) = unsafe { std::mem::transmute(raw) };
+        Self {
+            id,
+            clock: 0,
+            target: target_ptr,
+            reads: ReadSet::default(),
+            writes: WriteSet::default(),
+            #[cfg(feature = "profiling")]
+            tallies: TransactionTallies::default(),
+        }
+    }
+
+    #[inline]
+    fn target(&self) -> &dyn SserpTarget {
+        // SAFETY: `self.target` originates from `&dyn SserpTarget` in `Transaction::new` and
+        // `Transaction` is never returned or moved out of the enclosing `Transaction::with*` frame.
+        unsafe { &*self.target }
+    }
 }
 
 /// Public API
@@ -125,7 +231,7 @@ impl Transaction {
     /// Equivalent to [`atomically`][super::atomically].
     pub fn with<M, T, F>(target: &M, f: F) -> T
     where
-        M: SserpTarget + ?Sized,
+        M: SserpTarget,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
     {
         match Transaction::with_control(target, |_| TransactionControl::Retry, f) {
@@ -137,14 +243,14 @@ impl Transaction {
     /// Run a function with a transaction scoped to `target` and controlled by `control`.
     ///
     /// `control` can steer the control flow and abort early on retry/failure signals.
-    pub fn with_control<M, T, F, C>(_target: &M, mut control: C, f: F) -> Option<T>
+    pub fn with_control<M, T, F, C>(target: &M, mut control: C, f: F) -> Option<T>
     where
-        M: SserpTarget + ?Sized,
+        M: SserpTarget,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
         C: FnMut(StmError) -> TransactionControl,
     {
         let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::default();
+        let mut transaction = Transaction::new(target);
 
         loop {
             match f(&mut transaction) {
@@ -155,6 +261,7 @@ impl Transaction {
                 }
                 Err(e) => {
                     if let TransactionControl::Abort = control(e) {
+                        transaction.clear();
                         return None;
                     }
                 }
@@ -169,13 +276,13 @@ impl Transaction {
     /// The transaction is retried until it validates or is explicitly aborted via
     /// [`abort`][super::abort].
     #[allow(clippy::missing_errors_doc)]
-    pub fn with_err<M, T, F, E>(_target: &M, f: F) -> Result<T, E>
+    pub fn with_err<M, T, F, E>(target: &M, f: F) -> Result<T, E>
     where
-        M: SserpTarget + ?Sized,
+        M: SserpTarget,
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
     {
         let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::default();
+        let mut transaction = Transaction::new(target);
 
         loop {
             match f(&mut transaction) {
@@ -184,7 +291,10 @@ impl Transaction {
                         return Ok(t);
                     }
                 }
-                Err(TransactionError::Abort(err)) => return Err(err),
+                Err(TransactionError::Abort(err)) => {
+                    transaction.clear();
+                    return Err(err);
+                }
                 Err(TransactionError::Stm(_)) => {}
             }
 
@@ -197,17 +307,17 @@ impl Transaction {
     /// Returns a [`TransactionResult`] indicating validation, user-level cancellation, or
     /// control-flow abandonment.
     pub fn with_control_and_err<M, T, F, C, E>(
-        _target: &M,
+        target: &M,
         mut control: C,
         f: F,
     ) -> TransactionResult<T, E>
     where
-        M: SserpTarget + ?Sized,
+        M: SserpTarget,
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
         C: FnMut(StmError) -> TransactionControl,
     {
         let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::default();
+        let mut transaction = Transaction::new(target);
 
         loop {
             match f(&mut transaction) {
@@ -216,9 +326,13 @@ impl Transaction {
                         return TransactionResult::Validated(t);
                     }
                 }
-                Err(TransactionError::Abort(err)) => return TransactionResult::Cancelled(err),
+                Err(TransactionError::Abort(err)) => {
+                    transaction.clear();
+                    return TransactionResult::Cancelled(err);
+                }
                 Err(TransactionError::Stm(err)) => {
                     if let TransactionControl::Abort = control(err) {
+                        transaction.clear();
                         return TransactionResult::Abandoned;
                     }
                 }
@@ -235,7 +349,7 @@ impl Transaction {
     #[cfg(feature = "profiling")]
     pub fn profile_with<M, T, F>(target: &M, f: F) -> (T, TransactionTallies)
     where
-        M: SserpTarget + ?Sized,
+        M: SserpTarget,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
     {
         match Transaction::profile_with_control(target, |_| TransactionControl::Retry, f) {
@@ -247,33 +361,34 @@ impl Transaction {
     /// Run a controlled transaction scoped to `target` and return collected [`TransactionTallies`].
     #[cfg(feature = "profiling")]
     pub fn profile_with_control<M, T, F, C>(
-        _target: &M,
+        target: &M,
         mut control: C,
         f: F,
     ) -> (Option<T>, TransactionTallies)
     where
-        M: SserpTarget + ?Sized,
+        M: SserpTarget,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
         C: FnMut(StmError) -> TransactionControl,
     {
         let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::default();
+        let mut transaction = Transaction::new(target);
 
         loop {
             transaction
                 .tallies
                 .n_attempts
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                .fetch_add(1, Ordering::Relaxed);
             match f(&mut transaction) {
                 Ok(t) => {
                     if transaction.commit() {
-                        return (Some(t), transaction.tallies);
+                        return (Some(t), transaction.finish_tallies());
                     }
                 }
                 Err(e) => {
                     transaction.tally_error(e);
                     if let TransactionControl::Abort = control(e) {
-                        return (None, transaction.tallies);
+                        transaction.clear();
+                        return (None, transaction.finish_tallies());
                     }
                 }
             }
@@ -285,26 +400,29 @@ impl Transaction {
     /// Run a fallible transaction scoped to `target` and return collected [`TransactionTallies`].
     #[cfg(feature = "profiling")]
     #[allow(clippy::missing_errors_doc)]
-    pub fn profile_with_err<M, T, F, E>(_target: &M, f: F) -> (Result<T, E>, TransactionTallies)
+    pub fn profile_with_err<M, T, F, E>(target: &M, f: F) -> (Result<T, E>, TransactionTallies)
     where
-        M: SserpTarget + ?Sized,
+        M: SserpTarget,
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
     {
         let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::default();
+        let mut transaction = Transaction::new(target);
 
         loop {
             transaction
                 .tallies
                 .n_attempts
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                .fetch_add(1, Ordering::Relaxed);
             match f(&mut transaction) {
                 Ok(t) => {
                     if transaction.commit() {
-                        return (Ok(t), transaction.tallies);
+                        return (Ok(t), transaction.finish_tallies());
                     }
                 }
-                Err(TransactionError::Abort(err)) => return (Err(err), transaction.tallies),
+                Err(TransactionError::Abort(err)) => {
+                    transaction.clear();
+                    return (Err(err), transaction.finish_tallies());
+                }
                 Err(TransactionError::Stm(err)) => transaction.tally_error(err),
             }
 
@@ -316,36 +434,44 @@ impl Transaction {
     /// [`TransactionTallies`].
     #[cfg(feature = "profiling")]
     pub fn profile_with_control_and_err<M, T, F, C, E>(
-        _target: &M,
+        target: &M,
         mut control: C,
         f: F,
     ) -> (TransactionResult<T, E>, TransactionTallies)
     where
-        M: SserpTarget + ?Sized,
+        M: SserpTarget,
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
         C: FnMut(StmError) -> TransactionControl,
     {
         let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::default();
+        let mut transaction = Transaction::new(target);
 
         loop {
             transaction
                 .tallies
                 .n_attempts
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                .fetch_add(1, Ordering::Relaxed);
             match f(&mut transaction) {
                 Ok(t) => {
                     if transaction.commit() {
-                        return (TransactionResult::Validated(t), transaction.tallies);
+                        return (
+                            TransactionResult::Validated(t),
+                            transaction.finish_tallies(),
+                        );
                     }
                 }
                 Err(TransactionError::Abort(err)) => {
-                    return (TransactionResult::Cancelled(err), transaction.tallies);
+                    transaction.clear();
+                    return (
+                        TransactionResult::Cancelled(err),
+                        transaction.finish_tallies(),
+                    );
                 }
                 Err(TransactionError::Stm(err)) => {
                     transaction.tally_error(err);
                     if let TransactionControl::Abort = control(err) {
-                        return (TransactionResult::Abandoned, transaction.tallies);
+                        transaction.clear();
+                        return (TransactionResult::Abandoned, transaction.finish_tallies());
                     }
                 }
             }
@@ -355,255 +481,238 @@ impl Transaction {
     }
 }
 
-/// In-closure routines
+/// Standalone transactional variable routines
 impl Transaction {
-    /// Read a variable and return its value.
-    ///
-    /// Note that this implementation does not guarantee opacity: a live transaction may observe
-    /// inconsistent intermediate values, which will be rejected at commit time.
+    /// Read a standalone transactional variable (`TBool`..`TPtr<T>` or `TVar<T>`).
     #[allow(clippy::missing_errors_doc)]
-    pub fn read<T: Send + Sync + Any + Clone>(&mut self, var: &TVar<T>) -> StmClosureResult<T> {
+    pub fn read<V: TransactionalVar>(&mut self, var: &V) -> StmClosureResult<V::Value> {
         #[cfg(feature = "profiling")]
-        self.tallies
-            .n_read
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.tallies.n_read.fetch_add(1, Ordering::Relaxed);
 
-        let key = Arc::as_ptr(var.control_block());
-        let value = match self.vars.entry(key) {
-            Entry::Occupied(entry) => {
-                let log = &entry.get().log;
-                #[cfg(feature = "profiling")]
-                match log {
-                    LogVar::Read(_) => {
-                        self.tallies
-                            .n_redundant_read
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    LogVar::Write(_) => {
-                        self.tallies
-                            .n_read_after_write
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    LogVar::ReadWrite(_, _) => {}
-                }
-                log.read()
-            }
-            Entry::Vacant(entry) => {
-                let value = var.read_ref_atomic();
-                entry.insert(VarEntry {
-                    ctrl: Arc::clone(var.control_block()),
-                    log: LogVar::Read(Arc::clone(&value)),
-                });
-                value
-            }
+        let key = var.slot_key();
+        if let Some(write) = self.writes.get(&key) {
+            #[cfg(feature = "profiling")]
+            self.tallies
+                .n_read_after_write
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(V::decode_write(&write.payload));
+        }
+
+        let Some((value, timestamp)) = var.load_consistent() else {
+            return Err(StmError::Failure);
         };
 
-        Ok(Transaction::downcast(&value))
-    }
-
-    /// Write a variable.
-    ///
-    /// The write is buffered locally and atomically committed at the end of the transaction.
-    #[allow(clippy::missing_errors_doc)]
-    pub fn write<T: Any + Send + Sync + Clone>(
-        &mut self,
-        var: &TVar<T>,
-        value: T,
-    ) -> StmClosureResult<()> {
-        #[cfg(feature = "profiling")]
-        self.tallies
-            .n_write
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
-        let boxed = Arc::new(value);
-        let key = Arc::as_ptr(var.control_block());
-        match self.vars.entry(key) {
-            Entry::Occupied(mut entry) => entry.get_mut().log.write(boxed),
-            Entry::Vacant(entry) => {
-                entry.insert(VarEntry {
-                    ctrl: Arc::clone(var.control_block()),
-                    log: LogVar::Write(boxed),
-                });
+        if let Some(read) = self.reads.get(&key) {
+            #[cfg(feature = "profiling")]
+            self.tallies
+                .n_redundant_read
+                .fetch_add(1, Ordering::Relaxed);
+            if read.timestamp != timestamp {
+                return Err(StmError::Failure);
             }
         }
 
+        if timestamp > self.clock && !self.extend(timestamp) {
+            return Err(StmError::Failure);
+        }
+
+        if let Some(read) = self.reads.get_mut(&key) {
+            read.timestamp = timestamp;
+        } else {
+            self.reads.insert(
+                key,
+                ReadEntry {
+                    timestamp,
+                    standalone: Some(var.standalone_ref()),
+                },
+            );
+        }
+
+        Ok(value)
+    }
+
+    /// Buffer a write to a standalone transactional variable.
+    #[allow(clippy::missing_errors_doc)]
+    pub fn write<V: TransactionalVar>(&mut self, var: &V, value: V::Value) -> StmClosureResult<()> {
+        #[cfg(feature = "profiling")]
+        self.tallies.n_write.fetch_add(1, Ordering::Relaxed);
+
+        let payload = V::encode_write(value);
+        let key = var.slot_key();
+
+        if let Some(write) = self.writes.get_mut(&key) {
+            write.payload = payload;
+            return Ok(());
+        }
+
+        let Some(prev_timestamp) = var.try_acquire(self.id) else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(read) = self.reads.get(&key)
+            && read.timestamp != prev_timestamp
+        {
+            var.unlock_restore(self.id, prev_timestamp);
+            return Err(StmError::Failure);
+        }
+
+        if prev_timestamp > self.clock && !self.extend(prev_timestamp) {
+            var.unlock_restore(self.id, prev_timestamp);
+            return Err(StmError::Failure);
+        }
+
+        self.writes.insert(
+            key,
+            WriteEntry {
+                payload,
+                prev_timestamp,
+                standalone: Some(var.standalone_ref()),
+            },
+        );
         Ok(())
     }
 
-    /// Modify a variable in place using `f`.
-    ///
-    /// Prefer this method over calling `read` then `write` for performance.
+    /// Modify a standalone transactional variable in place.
     #[allow(clippy::missing_errors_doc)]
-    pub fn modify<T: Any + Send + Sync + Clone, F>(
-        &mut self,
-        var: &TVar<T>,
-        f: F,
-    ) -> StmClosureResult<()>
+    pub fn modify<V: TransactionalVar, F>(&mut self, var: &V, f: F) -> StmClosureResult<()>
     where
-        F: FnOnce(T) -> T,
+        F: FnOnce(V::Value) -> V::Value,
     {
-        #[cfg(feature = "profiling")]
-        self.tallies
-            .n_write
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
-        let key = Arc::as_ptr(var.control_block());
-        match self.vars.entry(key) {
-            Entry::Occupied(mut entry) => {
-                let log = &mut entry.get_mut().log;
-                #[cfg(feature = "profiling")]
-                match log {
-                    LogVar::Read(_) => {
-                        self.tallies
-                            .n_redundant_read
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    LogVar::Write(_) => {
-                        self.tallies
-                            .n_read_after_write
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    LogVar::ReadWrite(_, _) => {}
-                }
-                let value = Transaction::downcast(&log.read());
-                let boxed = Arc::new(f(value));
-                log.write(boxed);
-            }
-            Entry::Vacant(entry) => {
-                let value = var.read_ref_atomic();
-                let boxed = Arc::new(f(Transaction::downcast(&value)));
-                entry.insert(VarEntry {
-                    ctrl: Arc::clone(var.control_block()),
-                    log: LogVar::ReadWrite(value, boxed),
-                });
-            }
-        }
-
-        Ok(())
+        let value = self.read(var)?;
+        self.write(var, f(value))
     }
 
-    /// Replace a variable's value, returning the previous value.
-    ///
-    /// Prefer this method over calling `read` then `write` for performance.
+    /// Replace a standalone transactional variable's value, returning the previous value.
     #[allow(clippy::missing_errors_doc)]
-    pub fn exchange<T: Any + Send + Sync + Clone>(
+    pub fn exchange<V: TransactionalVar>(
         &mut self,
-        var: &TVar<T>,
-        value: T,
-    ) -> StmClosureResult<T> {
-        #[cfg(feature = "profiling")]
-        self.tallies
-            .n_write
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
-        let boxed = Arc::new(value);
-        let key = Arc::as_ptr(var.control_block());
-        let old = match self.vars.entry(key) {
-            Entry::Occupied(mut entry) => {
-                let log = &mut entry.get_mut().log;
-                #[cfg(feature = "profiling")]
-                match log {
-                    LogVar::Read(_) => {
-                        self.tallies
-                            .n_redundant_read
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    LogVar::Write(_) => {
-                        self.tallies
-                            .n_read_after_write
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    LogVar::ReadWrite(_, _) => {}
-                }
-                let old = log.read();
-                log.write(boxed);
-                old
-            }
-            Entry::Vacant(entry) => {
-                let old = var.read_ref_atomic();
-                entry.insert(VarEntry {
-                    ctrl: Arc::clone(var.control_block()),
-                    log: LogVar::ReadWrite(Arc::clone(&old), boxed),
-                });
-                old
-            }
-        };
-
-        Ok(Transaction::downcast(&old))
+        var: &V,
+        value: V::Value,
+    ) -> StmClosureResult<V::Value> {
+        let old = self.read(var)?;
+        self.write(var, value)?;
+        Ok(old)
     }
 }
 
-/// Internal routines
+/// Internal SSER+ routines
 impl Transaction {
-    fn downcast<T: Any + Clone>(var: &log_var::ArcAny) -> T {
-        match (&**var as &dyn Any).downcast_ref::<T>() {
-            Some(s) => s.clone(),
-            None => unreachable!("TVar has wrong type"),
+    pub(crate) fn extend(&mut self, timestamp: u64) -> bool {
+        let target = self.target();
+        for (key, read) in &self.reads {
+            if let Some(write) = self.writes.get(key) {
+                if write.prev_timestamp != read.timestamp {
+                    return false;
+                }
+            } else {
+                let meta = match &read.standalone {
+                    Some(sref) => sref.load_meta_acquire(),
+                    None => target.load_meta(key),
+                };
+                if is_locked(meta) || timestamp_of(meta) != read.timestamp {
+                    return false;
+                }
+            }
         }
+
+        self.clock = self.clock.max(timestamp);
+        true
     }
 
     fn clear(&mut self) {
-        self.vars.clear();
+        self.release_writes();
+        self.reads.clear();
+        self.clock = 0;
+    }
+
+    fn release_writes(&mut self) {
+        let writes = std::mem::take(&mut self.writes);
+        let tx_id = self.id;
+        let target = self.target();
+        for (key, write) in writes {
+            match write.standalone {
+                Some(sref) => sref.unlock_restore(tx_id, write.prev_timestamp),
+                None => target.unlock_slot(&key, tx_id, write.prev_timestamp),
+            }
+        }
+    }
+
+    pub(crate) fn commit(&mut self) -> bool {
+        if !self.extend(self.clock) {
+            self.release_writes();
+            return false;
+        }
+
+        if !self.writes.is_empty() {
+            let commit_timestamp = self.clock.checked_add(1).expect("SSER+ timestamp overflow");
+            assert!(
+                commit_timestamp <= MAX_TIMESTAMP,
+                "SSER+ timestamp overflow"
+            );
+            self.clock = commit_timestamp;
+
+            let writes = std::mem::take(&mut self.writes);
+            let target = self.target();
+
+            // Release fence orders prior lock acquisitions before the relaxed value stores
+            // so concurrent seqlock readers cannot observe a new value with an old meta.
+            std::sync::atomic::fence(Ordering::Release);
+
+            for (key, write) in writes {
+                match write.standalone {
+                    Some(sref) => sref.commit_store(write.payload, commit_timestamp),
+                    None => target.commit_slot(&key, write.payload, commit_timestamp),
+                }
+            }
+        }
+
+        self.reads.clear();
+        true
     }
 
     #[cfg(feature = "profiling")]
     fn tally_error(&self, err: StmError) {
         match err {
             StmError::Failure => {
-                self.tallies
-                    .n_error
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.tallies.n_error.fetch_add(1, Ordering::Relaxed);
             }
             StmError::Retry => {
-                self.tallies
-                    .n_retry
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.tallies.n_retry.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
 
-    /// Validate read dependencies and commit buffered writes via two-phase locking.
-    ///
-    /// Returns `true` on success or `false` if any read variable changed concurrently.
-    pub(crate) fn commit(&mut self) -> bool {
-        let mut read_vec = Vec::with_capacity(self.vars.len());
-        let mut write_vec = Vec::with_capacity(self.vars.len());
-
-        let mut records: Vec<_> = self.vars.iter().collect();
-        records.sort_unstable_by_key(|(k, _)| *k);
-
-        // Phase 1: acquire locks in address order and verify read consistency.
-        for (_, entry) in records {
-            let var = &entry.ctrl;
-            match entry.log {
-                LogVar::Write(ref w) => {
-                    let lock = var.value.write();
-                    write_vec.push((w, lock));
-                }
-                LogVar::ReadWrite(ref original, ref w) => {
-                    let lock = var.value.write();
-                    if !Arc::ptr_eq(&lock, original) {
-                        return false;
-                    }
-                    write_vec.push((w, lock));
-                }
-                LogVar::Read(ref original) => {
-                    let lock = var.value.read();
-                    if !Arc::ptr_eq(&lock, original) {
-                        return false;
-                    }
-                    read_vec.push(lock);
-                }
-            }
-        }
-
-        // Phase 2: release read locks first, then apply and release write locks.
-        drop(read_vec);
-
-        for (value, mut lock) in write_vec {
-            *lock = Arc::clone(value);
-        }
-
-        true
+    #[cfg(feature = "profiling")]
+    fn finish_tallies(&self) -> TransactionTallies {
+        let tallies = TransactionTallies::default();
+        tallies.n_attempts.store(
+            self.tallies.n_attempts.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        tallies.n_retry.store(
+            self.tallies.n_retry.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        tallies.n_error.store(
+            self.tallies.n_error.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        tallies.n_read.store(
+            self.tallies.n_read.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        tallies.n_redundant_read.store(
+            self.tallies.n_redundant_read.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        tallies.n_read_after_write.store(
+            self.tallies.n_read_after_write.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        tallies.n_write.store(
+            self.tallies.n_write.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        tallies
     }
 }

@@ -11,7 +11,7 @@ use honeycomb::{
             StmClosureResult, Transaction, TransactionClosureResult, abort, retry, try_or_coerce,
         },
     },
-    stm::{TVar, TransactionError, atomically_with_err, unwrap_or_abort},
+    stm::{TUsize, TransactionError, atomically_with_err, unwrap_or_abort},
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::{SmallVec, smallvec};
@@ -73,7 +73,7 @@ impl From<LinkError> for CavityError {
 /// preserve attribute data and geometry when operating on the boundary of the mesh.
 pub struct IncompleteTets {
     tets: Vec<[DartIdType; 9]>,
-    index: TVar<usize>,
+    index: TUsize,
 }
 
 impl IncompleteTets {
@@ -112,7 +112,7 @@ impl Default for IncompleteTets {
     fn default() -> Self {
         Self {
             tets: vec![],
-            index: TVar::new(0),
+            index: TUsize::new(0),
         }
     }
 }

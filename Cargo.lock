@@ -2623,7 +2623,6 @@ dependencies = [
  "itertools 0.15.0",
  "loom",
  "num-traits",
- "parking_lot",
  "rayon",
  "rustc-hash 2.1.3",
  "rustversion",

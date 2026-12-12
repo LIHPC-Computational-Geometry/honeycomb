@@ -22,7 +22,6 @@ profiling     = []
 downcast-rs.workspace = true
 itertools.workspace   = true
 num-traits.workspace  = true
-parking_lot.workspace = true
 rayon.workspace       = true
 rustc-hash.workspace  = true
 thiserror.workspace   = true
