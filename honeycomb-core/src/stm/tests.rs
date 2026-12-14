@@ -378,3 +378,246 @@ fn profiling_tallies() {
     assert_eq!(tallies.n_read_after_write.load(Relaxed), 1);
     assert_eq!(tallies.n_write.load(Relaxed), 1);
 }
+
+#[test]
+fn retry_resets_transaction_clock() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let a = TU64::new(0);
+    let b = TU64::new(0);
+    // Bump `a`'s version timestamp far ahead of `b`.
+    for i in 1..=10 {
+        atomically(&(), |tx| a.write(tx, i));
+    }
+
+    let attempts = AtomicUsize::new(0);
+    let val = atomically(&(), |tx| {
+        let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+        if attempt == 0 {
+            let _ = a.read(tx)?;
+            return retry();
+        }
+        // On retry, `clock` must have been reset to 0; reading `b` (ts=0) and writing
+        // `b` must commit cleanly with timestamp 1.
+        let cur = b.read(tx)?;
+        b.write(tx, cur + 42)?;
+        Ok(cur + 42)
+    });
+    assert_eq!(val, 42);
+    assert_eq!(attempts.load(Ordering::Relaxed), 2);
+    assert_eq!(b.read_atomic(), 42);
+}
+
+#[test]
+fn read_then_write_detects_concurrent_update() {
+    let x = TI32::new(1);
+    let mut tx = Transaction::new(&());
+    assert_eq!(tx.read(&x), Ok(1));
+
+    // Concurrent commit bumps `x`'s timestamp.
+    atomically(&(), |other| x.write(other, 2));
+
+    // Both `write` and `exchange` must detect the stale read and release the lock.
+    assert_eq!(tx.write(&x, 3), Err(StmError::Failure));
+    assert_eq!(tx.exchange(&x, 4), Err(StmError::Failure));
+    drop(tx);
+
+    // Lock must be released cleanly so subsequent transactions succeed.
+    assert_eq!(atomically(&(), |other| x.read(other)), 2);
+}
+
+#[test]
+fn concurrent_bank_transfers_stress() {
+    const N_ACCOUNTS: usize = 8;
+    const INIT_BALANCE: u64 = 1_000;
+    const N_THREADS: usize = 8;
+    const N_TRANSFERS: usize = 2_000;
+
+    let accounts: Vec<TU64> = (0..N_ACCOUNTS).map(|_| TU64::new(INIT_BALANCE)).collect();
+    let threads: Vec<_> = (0..N_THREADS)
+        .map(|tid| {
+            let accs = accounts.clone();
+            thread::spawn(move || {
+                let mut state = (tid as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                for _ in 0..N_TRANSFERS {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    let from = (state as usize) % N_ACCOUNTS;
+                    let to = ((state >> 8) as usize) % N_ACCOUNTS;
+                    if from == to {
+                        continue;
+                    }
+                    let amount = ((state >> 16) % 50) + 1;
+                    atomically(&(), |tx| {
+                        let src = accs[from].read(tx)?;
+                        if src < amount {
+                            return Ok(());
+                        }
+                        let dst = accs[to].read(tx)?;
+                        accs[from].write(tx, src - amount)?;
+                        accs[to].write(tx, dst + amount)?;
+                        Ok(())
+                    });
+                }
+            })
+        })
+        .collect();
+
+    for t in threads {
+        t.join().unwrap();
+    }
+
+    let total: u64 = accounts.iter().map(TU64::read_atomic).sum();
+    assert_eq!(total, (N_ACCOUNTS as u64) * INIT_BALANCE);
+}
+
+#[test]
+fn concurrent_cmap2_betas_vertices_and_attributes_stress() {
+    use std::sync::Arc;
+
+    use crate::attributes::{AttrSparseVec, AttributeBind, AttributeError, AttributeUpdate};
+    use crate::cmap::{CMap2, CMapBuilder, OrbitPolicy, VertexIdType};
+    use crate::geometry::Vertex2;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct WeightA(u64);
+    impl AttributeUpdate for WeightA {
+        fn merge(a: Self, b: Self) -> Result<Self, AttributeError> {
+            Ok(Self(a.0 + b.0))
+        }
+        fn split(a: Self) -> Result<(Self, Self), AttributeError> {
+            Ok((Self(a.0 / 2), Self(a.0 - a.0 / 2)))
+        }
+    }
+    impl AttributeBind for WeightA {
+        type StorageType = AttrSparseVec<Self>;
+        type IdentifierType = VertexIdType;
+        const BIND_POLICY: OrbitPolicy = OrbitPolicy::Vertex;
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct TagB(u32);
+    impl AttributeUpdate for TagB {
+        fn merge(a: Self, b: Self) -> Result<Self, AttributeError> {
+            Ok(Self(a.0.wrapping_add(b.0)))
+        }
+        fn split(a: Self) -> Result<(Self, Self), AttributeError> {
+            Ok((a, a))
+        }
+    }
+    impl AttributeBind for TagB {
+        type StorageType = AttrSparseVec<Self>;
+        type IdentifierType = VertexIdType;
+        const BIND_POLICY: OrbitPolicy = OrbitPolicy::Vertex;
+    }
+
+    const N_VERTS: usize = 8;
+    const INIT_W: u64 = 1_000;
+
+    let map: CMap2<f64> = CMapBuilder::<2>::from_n_darts(N_VERTS)
+        .add_attribute::<WeightA>()
+        .add_attribute::<TagB>()
+        .build()
+        .unwrap();
+
+    for i in 1..=(N_VERTS as u32) {
+        map.write_vertex(i, Vertex2(f64::from(i), 0.0));
+        map.write_attribute::<WeightA>(i, WeightA(INIT_W));
+        map.write_attribute::<TagB>(i, TagB(i));
+    }
+
+    let map = Arc::new(map);
+    let threads: Vec<_> = (0..4)
+        .map(|tid| {
+            let map = Arc::clone(&map);
+            thread::spawn(move || {
+                let mut state = (tid as u64 + 7).wrapping_mul(0x517C_C1B7_2722_0A95);
+                for _ in 0..500 {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    let a = ((state as usize) % N_VERTS) as u32 + 1;
+                    let b = (((state >> 8) as usize) % N_VERTS) as u32 + 1;
+                    if a == b {
+                        continue;
+                    }
+                    let delta = ((state >> 16) % 25) + 1;
+                    atomically(&*map, |tx| {
+                        let wa = map.read_attribute_tx::<WeightA>(tx, a)?.unwrap();
+                        let wb = map.read_attribute_tx::<WeightA>(tx, b)?.unwrap();
+                        if wa.0 < delta {
+                            return Ok(());
+                        }
+                        let va = map.read_vertex_tx(tx, a)?.unwrap();
+                        let vb = map.read_vertex_tx(tx, b)?.unwrap();
+                        let ta = map.read_attribute_tx::<TagB>(tx, a)?.unwrap();
+                        let tb = map.read_attribute_tx::<TagB>(tx, b)?.unwrap();
+
+                        map.write_attribute_tx::<WeightA>(tx, a, WeightA(wa.0 - delta))?;
+                        map.write_attribute_tx::<WeightA>(tx, b, WeightA(wb.0 + delta))?;
+                        map.write_attribute_tx::<TagB>(tx, a, tb)?;
+                        map.write_attribute_tx::<TagB>(tx, b, ta)?;
+                        map.write_vertex_tx(tx, a, Vertex2(va.0, va.1 + 1.0))?;
+                        map.write_vertex_tx(tx, b, Vertex2(vb.0, vb.1 - 1.0))?;
+                        Ok(())
+                    });
+                }
+            })
+        })
+        .collect();
+
+    for t in threads {
+        t.join().unwrap();
+    }
+
+    let total_w: u64 = (1..=(N_VERTS as u32))
+        .map(|i| map.read_attribute::<WeightA>(i).unwrap().0)
+        .sum();
+    let total_y: f64 = (1..=(N_VERTS as u32))
+        .map(|i| map.read_vertex(i).unwrap().1)
+        .sum();
+    let total_tags: u32 = (1..=(N_VERTS as u32))
+        .map(|i| map.read_attribute::<TagB>(i).unwrap().0)
+        .sum();
+    let expected_tags: u32 = (1..=(N_VERTS as u32)).sum();
+
+    assert_eq!(total_w, (N_VERTS as u64) * INIT_W);
+    assert!(total_y.abs() < 1e-9);
+    assert_eq!(total_tags, expected_tags);
+}
+
+#[test]
+fn tls_transaction_recovers_after_panic_on_map() {
+    use crate::cmap::{CMap2, CMapBuilder};
+    use crate::geometry::Vertex2;
+
+    let map1: CMap2<f64> = CMapBuilder::<2>::from_n_darts(2).build().unwrap();
+    map1.write_vertex(1, Vertex2(1.0, 2.0));
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        atomically(&map1, |tx| -> StmClosureResult<()> {
+            map1.write_vertex_tx(tx, 1, Vertex2(9.0, 9.0))?;
+            panic!("intentional unwind");
+        });
+    }));
+    assert!(panicked.is_err());
+    // Lock must be released and original vertex preserved.
+    assert_eq!(map1.read_vertex(1), Some(Vertex2(1.0, 2.0)));
+
+    // Thread-local Transaction must cleanly rebind to a second map after unwind.
+    let map2: CMap2<f64> = CMapBuilder::<2>::from_n_darts(2).build().unwrap();
+    atomically(&map2, |tx| map2.write_vertex_tx(tx, 1, Vertex2(3.0, 4.0)));
+    assert_eq!(map2.read_vertex(1), Some(Vertex2(3.0, 4.0)));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "different SserpTarget")]
+fn cross_map_access_panics_in_debug() {
+    use crate::cmap::{CMap2, CMapBuilder};
+
+    let map1: CMap2<f64> = CMapBuilder::<2>::from_n_darts(2).build().unwrap();
+    let map2: CMap2<f64> = CMapBuilder::<2>::from_n_darts(2).build().unwrap();
+    atomically(&map1, |tx| map2.beta_tx::<1>(tx, 1));
+}
