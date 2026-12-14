@@ -12,7 +12,7 @@ use crate::cmap::{DartIdType, VertexIdType};
 use crate::geometry::{CoordsFloat, Vertex2, Vertex3};
 use crate::stm::{
     StmClosureResult, Transaction, TransactionClosureResult, VertexWritePayload, abort,
-    meta::{is_locked, timestamp_of},
+    meta::{is_locked, timestamp_of_62},
     slots::{TVertex2, TVertex3},
 };
 
@@ -161,8 +161,8 @@ impl<T: CoordsFloat> VertexStorage2<T> {
         t.exchange_vertex(
             id,
             encode_v2(Some(val)),
-            || slot.load_consistent(),
-            decode_v2,
+            || slot.load_locked(),
+            take_v2,
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )
@@ -178,16 +178,22 @@ impl<T: CoordsFloat> VertexStorage2<T> {
         t.exchange_vertex(
             id,
             encode_v2::<T>(None),
-            || slot.load_consistent(),
-            decode_v2,
+            || slot.load_locked(),
+            take_v2,
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )
     }
 
     pub fn clear_slot(&self, t: &mut Transaction, id: DartIdType) -> StmClosureResult<()> {
-        self.remove(t, id)?;
-        Ok(())
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
+        let slot = &self.0[id as usize];
+        t.write_vertex(
+            id,
+            encode_v2::<T>(None),
+            |tx_id| slot.try_acquire(tx_id),
+            |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
+        )
     }
 
     pub fn merge(
@@ -270,7 +276,7 @@ impl<T: CoordsFloat> VertexStorage2<T> {
                 }
             } else {
                 let meta = self.0[vid as usize].load_meta_acquire();
-                if is_locked(meta) || timestamp_of(meta) != read_ts {
+                if is_locked(meta) || timestamp_of_62(meta) != read_ts {
                     return false;
                 }
             }
@@ -360,8 +366,8 @@ impl<T: CoordsFloat> VertexStorage3<T> {
         t.exchange_vertex(
             id,
             encode_v3(Some(val)),
-            || slot.load_consistent(),
-            decode_v3,
+            || slot.load_locked(),
+            take_v3,
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )
@@ -377,16 +383,22 @@ impl<T: CoordsFloat> VertexStorage3<T> {
         t.exchange_vertex(
             id,
             encode_v3::<T>(None),
-            || slot.load_consistent(),
-            decode_v3,
+            || slot.load_locked(),
+            take_v3,
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )
     }
 
     pub fn clear_slot(&self, t: &mut Transaction, id: DartIdType) -> StmClosureResult<()> {
-        self.remove(t, id)?;
-        Ok(())
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
+        let slot = &self.0[id as usize];
+        t.write_vertex(
+            id,
+            encode_v3::<T>(None),
+            |tx_id| slot.try_acquire(tx_id),
+            |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
+        )
     }
 
     pub fn merge(
@@ -469,7 +481,7 @@ impl<T: CoordsFloat> VertexStorage3<T> {
                 }
             } else {
                 let meta = self.0[vid as usize].load_meta_acquire();
-                if is_locked(meta) || timestamp_of(meta) != read_ts {
+                if is_locked(meta) || timestamp_of_62(meta) != read_ts {
                     return false;
                 }
             }

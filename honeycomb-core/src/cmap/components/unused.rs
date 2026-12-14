@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 
 use crate::stm::{
     StmClosureResult, Transaction,
-    meta::{is_locked, timestamp_of},
+    meta::{is_locked, timestamp_of_62},
     slots::TBoolSlot,
 };
 
@@ -101,7 +101,7 @@ impl UnusedDarts {
         t.exchange_unused(
             dart_id,
             val,
-            || slot.load_consistent(),
+            || slot.load_locked(),
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )
@@ -124,7 +124,7 @@ impl UnusedDarts {
                 }
             } else {
                 let meta = self.0[dart as usize].load_meta_acquire();
-                if is_locked(meta) || timestamp_of(meta) != read_ts {
+                if is_locked(meta) || timestamp_of_62(meta) != read_ts {
                     return false;
                 }
             }

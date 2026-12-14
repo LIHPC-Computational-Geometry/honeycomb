@@ -60,6 +60,11 @@ impl GenericControlBlock {
     }
 
     #[inline]
+    pub(crate) fn load_locked(&self) -> ArcAny {
+        Arc::clone(&*self.value.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    #[inline]
     pub(crate) fn load_meta_acquire(&self) -> u64 {
         self.meta.load(Ordering::Acquire)
     }
@@ -257,9 +262,8 @@ where
         tx: &mut Transaction,
         value: Self::RawValue,
     ) -> StmClosureResult<Self::RawValue> {
-        let old = self.tx_read(tx)?;
-        self.tx_write(tx, value)?;
-        Ok(old)
+        tx.exchange_generic(&self.control_block, Arc::new(value))
+            .map(|arc| Self::downcast_clone(&arc))
     }
 }
 

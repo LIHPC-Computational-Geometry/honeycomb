@@ -13,9 +13,16 @@ use atomic::Atomic;
 use crate::cmap::DartIdType;
 use crate::geometry::{CoordsFloat, Vertex2, Vertex3};
 
-use super::meta::{is_locked, make_unlocked, timestamp_of, try_acquire_meta, unlock_restore_meta};
+use super::meta::{
+    flag_of_62, is_locked, make_unlocked, make_unlocked_62, store_flag_atomic_62, timestamp_of,
+    timestamp_of_62, try_acquire_meta, try_acquire_meta_62, unlock_restore_meta,
+    unlock_restore_meta_62,
+};
 
 const _: () = assert!(size_of::<DartIdType>() == size_of::<u32>());
+const _: () = assert!(size_of::<TBoolSlot>() == 8);
+const _: () = assert!(size_of::<TVertex2<f64>>() == 24);
+const _: () = assert!(size_of::<TVertex3<f64>>() == 32);
 
 #[repr(align(64))]
 struct CachePaddedSpinLock(AtomicBool);
@@ -55,38 +62,41 @@ static ATTR_STRIPES: [CachePaddedSpinLock; N_ATTR_STRIPES] =
 
 #[inline]
 fn attr_stripe(addr: usize) -> &'static CachePaddedSpinLock {
-    let idx = (addr.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize) >> 58) & (N_ATTR_STRIPES - 1);
+    let idx = (addr.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize) >> (usize::BITS - 6))
+        & (N_ATTR_STRIPES - 1);
     &ATTR_STRIPES[idx]
 }
 
 /// Inline lockless transactional `bool` slot used by `UnusedDarts`.
+///
+/// Packs the 1-bit `bool` payload into bit 1 of the 64-bit `meta` word alongside the
+/// lock bit (bit 0) and a 62-bit version timestamp (bits 2..64). This shrinks each slot
+/// to 8 bytes and makes transactional reads a single wait-free `Acquire` load with no
+/// seqlock fence.
 pub struct TBoolSlot {
     meta: AtomicU64,
-    value: AtomicBool,
 }
 
 impl TBoolSlot {
     #[inline]
     pub(crate) const fn new(val: bool) -> Self {
         Self {
-            meta: AtomicU64::new(make_unlocked(0)),
-            value: AtomicBool::new(val),
+            meta: AtomicU64::new(make_unlocked_62(0, val)),
         }
     }
 
     #[inline]
     pub(crate) fn load_consistent(&self) -> Option<(bool, u64)> {
-        let m1 = self.meta.load(Ordering::Acquire);
-        if is_locked(m1) {
+        let m = self.meta.load(Ordering::Acquire);
+        if is_locked(m) {
             return None;
         }
-        let val = self.value.load(Ordering::Relaxed);
-        std::sync::atomic::fence(Ordering::Acquire);
-        let m2 = self.meta.load(Ordering::Relaxed);
-        if m1 != m2 {
-            return None;
-        }
-        Some((val, timestamp_of(m1)))
+        Some((flag_of_62(m), timestamp_of_62(m)))
+    }
+
+    #[inline]
+    pub(crate) fn load_locked(&self) -> bool {
+        flag_of_62(self.meta.load(Ordering::Relaxed))
     }
 
     #[inline]
@@ -96,23 +106,23 @@ impl TBoolSlot {
 
     #[inline]
     pub(crate) fn read_atomic(&self) -> bool {
-        self.value.load(Ordering::Acquire)
+        flag_of_62(self.meta.load(Ordering::Acquire))
     }
 
     #[inline]
     pub(crate) fn try_acquire(&self, tx_id: u64) -> Option<u64> {
-        try_acquire_meta(&self.meta, tx_id)
+        try_acquire_meta_62(&self.meta, tx_id)
     }
 
     #[inline]
     pub(crate) fn unlock_restore(&self, tx_id: u64, prev_ts: u64) {
-        unlock_restore_meta(&self.meta, tx_id, prev_ts);
+        unlock_restore_meta_62(&self.meta, tx_id, prev_ts);
     }
 
     #[inline]
     pub(crate) fn commit_store(&self, val: bool, commit_ts: u64) {
-        self.value.store(val, Ordering::Relaxed);
-        self.meta.store(make_unlocked(commit_ts), Ordering::Release);
+        self.meta
+            .store(make_unlocked_62(commit_ts, val), Ordering::Release);
     }
 }
 
@@ -144,6 +154,11 @@ impl TDartSlot {
             return None;
         }
         Some((val, timestamp_of(m1)))
+    }
+
+    #[inline]
+    pub(crate) fn load_locked(&self) -> DartIdType {
+        self.value.load(Ordering::Relaxed)
     }
 
     #[inline]
@@ -180,11 +195,12 @@ impl TDartSlot {
 
 /// Inline lock-free transactional `Option<Vertex2<T>>` slot backed by `atomic::Atomic<T>`.
 ///
+/// Packs the presence flag into bit 1 of `meta` (62-bit version timestamp), shrinking
+/// `TVertex2<f64>` to 24 bytes and making `None` reads a single `Acquire` load.
 /// For `f32` and `f64`, every coordinate atomic is hardware lock-free and reads are
 /// wait-free invisible seqlock loads.
 pub struct TVertex2<T: CoordsFloat> {
     meta: AtomicU64,
-    present: AtomicBool,
     x: Atomic<T>,
     y: Atomic<T>,
 }
@@ -197,8 +213,7 @@ impl<T: CoordsFloat> TVertex2<T> {
             None => (false, T::default(), T::default()),
         };
         Self {
-            meta: AtomicU64::new(make_unlocked(0)),
-            present: AtomicBool::new(present),
+            meta: AtomicU64::new(make_unlocked_62(0, present)),
             x: Atomic::new(x),
             y: Atomic::new(y),
         }
@@ -210,20 +225,31 @@ impl<T: CoordsFloat> TVertex2<T> {
         if is_locked(m1) {
             return None;
         }
-        let val = if self.present.load(Ordering::Relaxed) {
+        if !flag_of_62(m1) {
+            return Some((None, timestamp_of_62(m1)));
+        }
+        let val = Vertex2(
+            self.x.load(Ordering::Relaxed),
+            self.y.load(Ordering::Relaxed),
+        );
+        std::sync::atomic::fence(Ordering::Acquire);
+        let m2 = self.meta.load(Ordering::Relaxed);
+        if m1 != m2 {
+            return None;
+        }
+        Some((Some(val), timestamp_of_62(m1)))
+    }
+
+    #[inline]
+    pub(crate) fn load_locked(&self) -> Option<Vertex2<T>> {
+        if flag_of_62(self.meta.load(Ordering::Relaxed)) {
             Some(Vertex2(
                 self.x.load(Ordering::Relaxed),
                 self.y.load(Ordering::Relaxed),
             ))
         } else {
             None
-        };
-        std::sync::atomic::fence(Ordering::Acquire);
-        let m2 = self.meta.load(Ordering::Relaxed);
-        if m1 != m2 {
-            return None;
         }
-        Some((val, timestamp_of(m1)))
     }
 
     #[inline]
@@ -233,7 +259,7 @@ impl<T: CoordsFloat> TVertex2<T> {
 
     #[inline]
     pub(crate) fn is_present_atomic(&self) -> bool {
-        self.present.load(Ordering::Acquire)
+        flag_of_62(self.meta.load(Ordering::Acquire))
     }
 
     #[inline]
@@ -242,47 +268,47 @@ impl<T: CoordsFloat> TVertex2<T> {
             Some(v) => {
                 self.x.store(v.0, Ordering::Relaxed);
                 self.y.store(v.1, Ordering::Relaxed);
-                self.present.store(true, Ordering::Release);
+                store_flag_atomic_62(&self.meta, true);
             }
             None => {
-                self.present.store(false, Ordering::Release);
+                store_flag_atomic_62(&self.meta, false);
             }
         }
     }
 
     #[inline]
     pub(crate) fn try_acquire(&self, tx_id: u64) -> Option<u64> {
-        try_acquire_meta(&self.meta, tx_id)
+        try_acquire_meta_62(&self.meta, tx_id)
     }
 
     #[inline]
     pub(crate) fn unlock_restore(&self, tx_id: u64, prev_ts: u64) {
-        unlock_restore_meta(&self.meta, tx_id, prev_ts);
+        unlock_restore_meta_62(&self.meta, tx_id, prev_ts);
     }
 
     #[inline]
     pub(crate) fn commit_store(&self, val: Option<Vertex2<T>>, commit_ts: u64) {
-        match val {
+        let present = match val {
             Some(v) => {
                 self.x.store(v.0, Ordering::Relaxed);
                 self.y.store(v.1, Ordering::Relaxed);
-                self.present.store(true, Ordering::Relaxed);
+                true
             }
-            None => {
-                self.present.store(false, Ordering::Relaxed);
-            }
-        }
-        self.meta.store(make_unlocked(commit_ts), Ordering::Release);
+            None => false,
+        };
+        self.meta
+            .store(make_unlocked_62(commit_ts, present), Ordering::Release);
     }
 }
 
 /// Inline lock-free transactional `Option<Vertex3<T>>` slot backed by `atomic::Atomic<T>`.
 ///
-/// For `f32` and `f64`, every coordinate atomic is hardware lock-free and reads are
-/// wait-free invisible seqlock loads.
+/// Packs the presence flag into bit 1 of `meta` (62-bit version timestamp), shrinking
+/// `TVertex3<f64>` to 32 bytes (half a 64-byte cache line) and making `None` reads a
+/// single `Acquire` load. For `f32` and `f64`, every coordinate atomic is hardware
+/// lock-free and reads are wait-free invisible seqlock loads.
 pub struct TVertex3<T: CoordsFloat> {
     meta: AtomicU64,
-    present: AtomicBool,
     x: Atomic<T>,
     y: Atomic<T>,
     z: Atomic<T>,
@@ -296,8 +322,7 @@ impl<T: CoordsFloat> TVertex3<T> {
             None => (false, T::default(), T::default(), T::default()),
         };
         Self {
-            meta: AtomicU64::new(make_unlocked(0)),
-            present: AtomicBool::new(present),
+            meta: AtomicU64::new(make_unlocked_62(0, present)),
             x: Atomic::new(x),
             y: Atomic::new(y),
             z: Atomic::new(z),
@@ -310,7 +335,25 @@ impl<T: CoordsFloat> TVertex3<T> {
         if is_locked(m1) {
             return None;
         }
-        let val = if self.present.load(Ordering::Relaxed) {
+        if !flag_of_62(m1) {
+            return Some((None, timestamp_of_62(m1)));
+        }
+        let val = Vertex3(
+            self.x.load(Ordering::Relaxed),
+            self.y.load(Ordering::Relaxed),
+            self.z.load(Ordering::Relaxed),
+        );
+        std::sync::atomic::fence(Ordering::Acquire);
+        let m2 = self.meta.load(Ordering::Relaxed);
+        if m1 != m2 {
+            return None;
+        }
+        Some((Some(val), timestamp_of_62(m1)))
+    }
+
+    #[inline]
+    pub(crate) fn load_locked(&self) -> Option<Vertex3<T>> {
+        if flag_of_62(self.meta.load(Ordering::Relaxed)) {
             Some(Vertex3(
                 self.x.load(Ordering::Relaxed),
                 self.y.load(Ordering::Relaxed),
@@ -318,13 +361,7 @@ impl<T: CoordsFloat> TVertex3<T> {
             ))
         } else {
             None
-        };
-        std::sync::atomic::fence(Ordering::Acquire);
-        let m2 = self.meta.load(Ordering::Relaxed);
-        if m1 != m2 {
-            return None;
         }
-        Some((val, timestamp_of(m1)))
     }
 
     #[inline]
@@ -334,7 +371,7 @@ impl<T: CoordsFloat> TVertex3<T> {
 
     #[inline]
     pub(crate) fn is_present_atomic(&self) -> bool {
-        self.present.load(Ordering::Acquire)
+        flag_of_62(self.meta.load(Ordering::Acquire))
     }
 
     #[inline]
@@ -344,38 +381,37 @@ impl<T: CoordsFloat> TVertex3<T> {
                 self.x.store(v.0, Ordering::Relaxed);
                 self.y.store(v.1, Ordering::Relaxed);
                 self.z.store(v.2, Ordering::Relaxed);
-                self.present.store(true, Ordering::Release);
+                store_flag_atomic_62(&self.meta, true);
             }
             None => {
-                self.present.store(false, Ordering::Release);
+                store_flag_atomic_62(&self.meta, false);
             }
         }
     }
 
     #[inline]
     pub(crate) fn try_acquire(&self, tx_id: u64) -> Option<u64> {
-        try_acquire_meta(&self.meta, tx_id)
+        try_acquire_meta_62(&self.meta, tx_id)
     }
 
     #[inline]
     pub(crate) fn unlock_restore(&self, tx_id: u64, prev_ts: u64) {
-        unlock_restore_meta(&self.meta, tx_id, prev_ts);
+        unlock_restore_meta_62(&self.meta, tx_id, prev_ts);
     }
 
     #[inline]
     pub(crate) fn commit_store(&self, val: Option<Vertex3<T>>, commit_ts: u64) {
-        match val {
+        let present = match val {
             Some(v) => {
                 self.x.store(v.0, Ordering::Relaxed);
                 self.y.store(v.1, Ordering::Relaxed);
                 self.z.store(v.2, Ordering::Relaxed);
-                self.present.store(true, Ordering::Relaxed);
+                true
             }
-            None => {
-                self.present.store(false, Ordering::Relaxed);
-            }
-        }
-        self.meta.store(make_unlocked(commit_ts), Ordering::Release);
+            None => false,
+        };
+        self.meta
+            .store(make_unlocked_62(commit_ts, present), Ordering::Release);
     }
 }
 
@@ -421,6 +457,13 @@ impl<A: Copy + Send + Sync + 'static> TAttr<A> {
             return None;
         }
         Some((val, timestamp_of(m1)))
+    }
+
+    #[inline]
+    pub(crate) fn load_locked(&self) -> Option<A> {
+        // SAFETY: Caller holds the SSER+ write lock on `self.meta` acquired with `AcqRel`,
+        // excluding all concurrent writers to `self.value`.
+        unsafe { *self.value.get() }
     }
 
     #[inline]

@@ -78,12 +78,23 @@ fn sserp_conflict_and_opacity_rules() {
     drop(reader);
     drop(writer2);
 
-    // Commit validates read set.
-    let mut stale = Transaction::new(&());
-    assert_eq!(stale.read(&var), Ok(1));
+    // Read-only transaction commits in O(1) at its snapshot timestamp even if a
+    // subsequent transaction updates the variable later.
+    let mut ro = Transaction::new(&());
+    assert_eq!(ro.read(&var), Ok(1));
     atomically(&(), |other| var.write(other, 99));
-    assert!(!stale.commit());
+    assert!(ro.commit());
     assert_eq!(var.read_atomic(), 99);
+
+    // Read-write transaction must validate its read set on commit (preventing write skew).
+    let var2 = TI32::new(0);
+    let mut stale_rw = Transaction::new(&());
+    assert_eq!(stale_rw.read(&var), Ok(99));
+    stale_rw.write(&var2, 7).unwrap();
+    atomically(&(), |other| var.write(other, 100));
+    assert!(!stale_rw.commit());
+    assert_eq!(var.read_atomic(), 100);
+    assert_eq!(var2.read_atomic(), 0);
 }
 
 #[test]

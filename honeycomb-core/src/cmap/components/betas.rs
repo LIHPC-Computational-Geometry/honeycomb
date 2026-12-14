@@ -111,7 +111,7 @@ impl<const N: usize> BetaFunctions<N> {
             beta,
             dart_id,
             val,
-            || slot.load_consistent(),
+            || slot.load_locked(),
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )

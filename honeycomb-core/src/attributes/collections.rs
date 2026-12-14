@@ -130,8 +130,15 @@ impl<A: AttributeBind + AttributeUpdate> UnknownAttributeStorage for AttrSparseV
     }
 
     fn clear_slot(&self, t: &mut Transaction, id: DartIdType) -> StmClosureResult<()> {
-        self.remove(t, A::IdentifierType::from(id))?;
-        Ok(())
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
+        let slot = &self.data[id as usize];
+        t.write_attr::<A>(
+            Self::bucket(),
+            id,
+            None,
+            |tx_id| slot.try_acquire(tx_id),
+            |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
+        )
     }
 
     fn n_attributes(&self) -> usize {
@@ -155,7 +162,7 @@ impl<A: AttributeBind + AttributeUpdate> UnknownAttributeStorage for AttrSparseV
             Self::bucket(),
             lhs_inp,
             None,
-            || lhs_slot.load_consistent(),
+            || lhs_slot.load_locked(),
             |tx_id| lhs_slot.try_acquire(tx_id),
             |tx_id, prev_ts| lhs_slot.unlock_restore(tx_id, prev_ts),
         )?;
@@ -164,7 +171,7 @@ impl<A: AttributeBind + AttributeUpdate> UnknownAttributeStorage for AttrSparseV
             Self::bucket(),
             rhs_inp,
             None,
-            || rhs_slot.load_consistent(),
+            || rhs_slot.load_locked(),
             |tx_id| rhs_slot.try_acquire(tx_id),
             |tx_id, prev_ts| rhs_slot.unlock_restore(tx_id, prev_ts),
         )?;
@@ -203,7 +210,7 @@ impl<A: AttributeBind + AttributeUpdate> UnknownAttributeStorage for AttrSparseV
             Self::bucket(),
             inp,
             None,
-            || inp_slot.load_consistent(),
+            || inp_slot.load_locked(),
             |tx_id| inp_slot.try_acquire(tx_id),
             |tx_id, prev_ts| inp_slot.unlock_restore(tx_id, prev_ts),
         )?;
@@ -303,7 +310,7 @@ impl<A: AttributeBind + AttributeUpdate> AttributeStorage<A> for AttrSparseVec<A
             Self::bucket(),
             idx,
             Some(val),
-            || slot.load_consistent(),
+            || slot.load_locked(),
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )
@@ -332,7 +339,7 @@ impl<A: AttributeBind + AttributeUpdate> AttributeStorage<A> for AttrSparseVec<A
             Self::bucket(),
             idx,
             None,
-            || slot.load_consistent(),
+            || slot.load_locked(),
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )

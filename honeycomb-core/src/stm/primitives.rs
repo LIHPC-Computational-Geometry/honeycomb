@@ -53,6 +53,11 @@ impl PrimControlBlock {
     }
 
     #[inline]
+    pub(crate) fn load_locked(&self) -> u64 {
+        self.value.load(Ordering::Relaxed)
+    }
+
+    #[inline]
     pub(crate) fn load_meta_acquire(&self) -> u64 {
         self.meta.load(Ordering::Acquire)
     }
@@ -251,9 +256,8 @@ macro_rules! define_primitive_tvar {
                 tx: &mut Transaction,
                 value: Self::RawValue,
             ) -> StmClosureResult<Self::RawValue> {
-                let old = self.tx_read(tx)?;
-                self.tx_write(tx, value)?;
-                Ok(old)
+                tx.exchange_prim(&self.control_block, Self::encode_raw(value))
+                    .map(Self::decode_raw)
             }
         }
 
@@ -529,9 +533,8 @@ impl<T> sealed::Sealed for TPtr<T> {
         tx: &mut Transaction,
         value: Self::RawValue,
     ) -> StmClosureResult<Self::RawValue> {
-        let old = self.tx_read(tx)?;
-        self.tx_write(tx, value)?;
-        Ok(old)
+        tx.exchange_prim(&self.control_block, Self::encode_raw(value))
+            .map(Self::decode_raw)
     }
 }
 
