@@ -1,7 +1,7 @@
 //! SSER+ transaction execution, logging, validation, and commit implementation.
 
 use std::any::{Any, TypeId};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell, RefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,30 +18,70 @@ use super::result::{
 };
 use super::tvar::{ArcAny, GenericControlBlock};
 
-static NEXT_TRANSACTION_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_TX_ID: AtomicU64 = AtomicU64::new(1);
 
-thread_local!(static TRANSACTION_RUNNING: Cell<bool> = const { Cell::new(false) });
+#[inline]
+fn alloc_tx_id() -> u64 {
+    let id = NEXT_TX_ID.fetch_add(1, Ordering::Relaxed);
+    assert!(
+        id != 0 && id <= MAX_TIMESTAMP,
+        "SSER+ transaction id overflow"
+    );
+    id
+}
 
-/// `TransactionGuard` checks against nested STM calls.
-///
-/// Dropping the guard resets the thread-local flag even on panic.
-struct TransactionGuard;
+static DUMMY_TARGET: () = ();
 
-impl TransactionGuard {
-    fn new() -> TransactionGuard {
-        TRANSACTION_RUNNING.with(|t| {
-            assert!(!t.get(), "STM: Nested Transaction");
-            t.set(true);
-        });
-        TransactionGuard
+#[inline]
+fn dummy_target_ptr() -> *const dyn SserpTarget {
+    std::ptr::from_ref::<dyn SserpTarget>(&DUMMY_TARGET)
+}
+
+thread_local! {
+    static TLS_TRANSACTION: RefCell<Transaction> = RefCell::new(Transaction::new_idle());
+}
+
+const MAX_RETAINED_CAPACITY: usize = 4096;
+const SHRUNK_CAPACITY: usize = 256;
+
+#[inline]
+fn shrink_map_if_oversized<K: Eq + std::hash::Hash, V>(map: &mut FxHashMap<K, V>) {
+    if map.capacity() > MAX_RETAINED_CAPACITY {
+        map.shrink_to(SHRUNK_CAPACITY);
     }
 }
 
-impl Drop for TransactionGuard {
+/// RAII guard borrowing the thread-local [`Transaction`], binding `target`, enforcing
+/// non-nesting, and guaranteeing lock release + cleanup even on panic unwind.
+struct TlsTxGuard<'a> {
+    tx: RefMut<'a, Transaction>,
+}
+
+impl<'a> TlsTxGuard<'a> {
+    #[inline]
+    fn acquire<'t>(cell: &'a RefCell<Transaction>, target: &'t dyn SserpTarget) -> Self {
+        let mut tx = cell.try_borrow_mut().expect("STM: Nested Transaction");
+        let raw: *const (dyn SserpTarget + 't) = std::ptr::from_ref(target);
+        // SAFETY: `TlsTxGuard` is dropped before `run_loop` returns (including on panic
+        // unwind), and `Drop` clears all locks and resets `tx.target` to `DUMMY_TARGET`
+        // before `target` goes out of scope.
+        #[allow(clippy::transmute_ptr_to_ptr, clippy::missing_transmute_annotations)]
+        let target_ptr: *const (dyn SserpTarget + 'static) = unsafe { std::mem::transmute(raw) };
+        tx.target = target_ptr;
+        tx.clock = 0;
+        #[cfg(feature = "profiling")]
+        {
+            tx.tallies = RawTallies::default();
+        }
+        Self { tx }
+    }
+}
+
+impl Drop for TlsTxGuard<'_> {
     fn drop(&mut self) {
-        TRANSACTION_RUNNING.with(|t| {
-            t.set(false);
-        });
+        self.tx.clear();
+        self.tx.shrink_if_oversized();
+        self.tx.target = dummy_target_ptr();
     }
 }
 
@@ -349,6 +389,20 @@ impl MapLogs {
             log.reads.clear();
         }
     }
+
+    #[inline]
+    fn shrink_if_oversized(&mut self) {
+        shrink_map_if_oversized(&mut self.beta_reads);
+        shrink_map_if_oversized(&mut self.beta_writes);
+        shrink_map_if_oversized(&mut self.unused_reads);
+        shrink_map_if_oversized(&mut self.unused_writes);
+        shrink_map_if_oversized(&mut self.vertex_reads);
+        shrink_map_if_oversized(&mut self.vertex_writes);
+        for log in self.attrs.values_mut() {
+            shrink_map_if_oversized(&mut log.reads);
+            log.writes.shrink_if_oversized();
+        }
+    }
 }
 
 // -- Transaction
@@ -380,15 +434,26 @@ impl Drop for Transaction {
 }
 
 impl Transaction {
+    fn new_idle() -> Self {
+        Self {
+            id: alloc_tx_id(),
+            clock: 0,
+            target: dummy_target_ptr(),
+            map_logs: MapLogs::default(),
+            prim_reads: FxHashMap::default(),
+            prim_writes: FxHashMap::default(),
+            generic_reads: FxHashMap::default(),
+            generic_writes: FxHashMap::default(),
+            #[cfg(feature = "profiling")]
+            tallies: RawTallies::default(),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn new<'a>(target: &'a dyn SserpTarget) -> Self {
-        let id = NEXT_TRANSACTION_ID.fetch_add(1, Ordering::Relaxed);
-        assert!(
-            id != 0 && id <= MAX_TIMESTAMP,
-            "SSER+ transaction id overflow"
-        );
+        let id = alloc_tx_id();
         let raw: *const (dyn SserpTarget + 'a) = std::ptr::from_ref(target);
-        // SAFETY invariant: `Transaction::new` is crate-private and only invoked inside
-        // `Transaction::with*` (and unit tests) where `target` outlives `Self`, including `Drop`.
+        // SAFETY invariant: `Transaction::new` is test-only and `target` outlives `Self`.
         #[allow(clippy::transmute_ptr_to_ptr, clippy::missing_transmute_annotations)]
         let target_ptr: *const (dyn SserpTarget + 'static) = unsafe { std::mem::transmute(raw) };
         Self {
@@ -403,6 +468,15 @@ impl Transaction {
             #[cfg(feature = "profiling")]
             tallies: RawTallies::default(),
         }
+    }
+
+    #[inline]
+    fn shrink_if_oversized(&mut self) {
+        self.map_logs.shrink_if_oversized();
+        shrink_map_if_oversized(&mut self.prim_reads);
+        shrink_map_if_oversized(&mut self.prim_writes);
+        shrink_map_if_oversized(&mut self.generic_reads);
+        shrink_map_if_oversized(&mut self.generic_writes);
     }
 
     #[inline]
@@ -425,61 +499,112 @@ impl Transaction {
 
 /// Core unified execution engine
 impl Transaction {
-    fn run_loop<M, T, F, C, E>(
-        target: &M,
-        mut control: C,
-        f: F,
-    ) -> (TransactionResult<T, E>, Transaction)
+    #[cfg(not(feature = "profiling"))]
+    fn run_loop<M, T, F, C, E>(target: &M, mut control: C, f: F) -> TransactionResult<T, E>
     where
         M: SserpTarget,
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
         C: FnMut(StmError) -> TransactionControl,
     {
-        let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::new(target);
-        let mut failures: u32 = 0;
+        TLS_TRANSACTION.with(|cell| {
+            let mut guard = TlsTxGuard::acquire(cell, target);
+            let transaction = &mut *guard.tx;
+            let mut failures: u32 = 0;
 
-        loop {
-            #[cfg(feature = "profiling")]
-            {
+            loop {
+                match f(transaction) {
+                    Ok(t) => {
+                        if transaction.commit() {
+                            return TransactionResult::Validated(t);
+                        }
+                        transaction.clear();
+                        failures = failures.saturating_add(1);
+                        contention_backoff(failures, transaction.id);
+                    }
+                    Err(TransactionError::Abort(err)) => {
+                        transaction.clear();
+                        return TransactionResult::Cancelled(err);
+                    }
+                    Err(TransactionError::Stm(err)) => {
+                        transaction.clear();
+                        if let TransactionControl::Abort = control(err) {
+                            return TransactionResult::Abandoned;
+                        }
+                        match err {
+                            StmError::Failure => {
+                                failures = failures.saturating_add(1);
+                                contention_backoff(failures, transaction.id);
+                            }
+                            StmError::Retry => {
+                                std::thread::yield_now();
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    #[cfg(feature = "profiling")]
+    fn run_loop<M, T, F, C, E>(
+        target: &M,
+        mut control: C,
+        f: F,
+    ) -> (TransactionResult<T, E>, TransactionTallies)
+    where
+        M: SserpTarget,
+        F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
+        C: FnMut(StmError) -> TransactionControl,
+    {
+        TLS_TRANSACTION.with(|cell| {
+            let mut guard = TlsTxGuard::acquire(cell, target);
+            let transaction = &mut *guard.tx;
+            let mut failures: u32 = 0;
+
+            loop {
                 transaction.tallies.n_attempts += 1;
-            }
-            match f(&mut transaction) {
-                Ok(t) => {
-                    if transaction.commit() {
-                        return (TransactionResult::Validated(t), transaction);
-                    }
-                    #[cfg(feature = "profiling")]
-                    {
+                match f(transaction) {
+                    Ok(t) => {
+                        if transaction.commit() {
+                            return (
+                                TransactionResult::Validated(t),
+                                transaction.tallies.into_atomic(),
+                            );
+                        }
                         transaction.tallies.n_error += 1;
+                        transaction.clear();
+                        failures = failures.saturating_add(1);
+                        contention_backoff(failures, transaction.id);
                     }
-                    transaction.clear();
-                    failures = failures.saturating_add(1);
-                    contention_backoff(failures, transaction.id);
-                }
-                Err(TransactionError::Abort(err)) => {
-                    transaction.clear();
-                    return (TransactionResult::Cancelled(err), transaction);
-                }
-                Err(TransactionError::Stm(err)) => {
-                    #[cfg(feature = "profiling")]
-                    transaction.tally_error(err);
-                    transaction.clear();
-                    if let TransactionControl::Abort = control(err) {
-                        return (TransactionResult::Abandoned, transaction);
+                    Err(TransactionError::Abort(err)) => {
+                        transaction.clear();
+                        return (
+                            TransactionResult::Cancelled(err),
+                            transaction.tallies.into_atomic(),
+                        );
                     }
-                    match err {
-                        StmError::Failure => {
-                            failures = failures.saturating_add(1);
-                            contention_backoff(failures, transaction.id);
+                    Err(TransactionError::Stm(err)) => {
+                        transaction.tally_error(err);
+                        transaction.clear();
+                        if let TransactionControl::Abort = control(err) {
+                            return (
+                                TransactionResult::Abandoned,
+                                transaction.tallies.into_atomic(),
+                            );
                         }
-                        StmError::Retry => {
-                            std::thread::yield_now();
+                        match err {
+                            StmError::Failure => {
+                                failures = failures.saturating_add(1);
+                                contention_backoff(failures, transaction.id);
+                            }
+                            StmError::Retry => {
+                                std::thread::yield_now();
+                            }
                         }
                     }
                 }
             }
-        }
+        })
     }
 }
 
@@ -508,8 +633,7 @@ impl Transaction {
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
         C: FnMut(StmError) -> TransactionControl,
     {
-        let (res, _) = Self::run_loop(target, control, |tx| f(tx).map_err(TransactionError::Stm));
-        res
+        Self::with_control_and_err(target, control, |tx| f(tx).map_err(TransactionError::Stm))
     }
 
     /// Run a fallible function with a transaction scoped to `target`.
@@ -543,8 +667,14 @@ impl Transaction {
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
         C: FnMut(StmError) -> TransactionControl,
     {
-        let (res, _) = Self::run_loop(target, control, f);
-        res
+        #[cfg(not(feature = "profiling"))]
+        {
+            Self::run_loop(target, control, f)
+        }
+        #[cfg(feature = "profiling")]
+        {
+            Self::run_loop(target, control, f).0
+        }
     }
 
     /// Run a function with a transaction scoped to `target` and return collected
@@ -575,8 +705,7 @@ impl Transaction {
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
         C: FnMut(StmError) -> TransactionControl,
     {
-        let (res, tx) = Self::run_loop(target, control, |tx| f(tx).map_err(TransactionError::Stm));
-        (res, tx.tallies.into_atomic())
+        Self::run_loop(target, control, |tx| f(tx).map_err(TransactionError::Stm))
     }
 
     /// Run a fallible transaction scoped to `target` and return collected [`TransactionTallies`].
@@ -607,8 +736,7 @@ impl Transaction {
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
         C: FnMut(StmError) -> TransactionControl,
     {
-        let (res, tx) = Self::run_loop(target, control, f);
-        (res, tx.tallies.into_atomic())
+        Self::run_loop(target, control, f)
     }
 }
 
