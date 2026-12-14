@@ -102,7 +102,77 @@ impl std::iter::Sum for TransactionTallies {
     }
 }
 
-// -- SSER+ register keys & payloads
+/// Internal plain-integer tallies accumulated on the single-threaded [`Transaction`]
+/// during execution (converted to [`TransactionTallies`] only when finished).
+#[cfg(feature = "profiling")]
+#[derive(Debug, Default)]
+struct RawTallies {
+    n_attempts: usize,
+    n_retry: usize,
+    n_error: usize,
+    n_read: usize,
+    n_redundant_read: usize,
+    n_read_after_write: usize,
+    n_write: usize,
+}
+
+#[cfg(feature = "profiling")]
+impl RawTallies {
+    fn into_atomic(&self) -> TransactionTallies {
+        use std::sync::atomic::AtomicUsize;
+
+        TransactionTallies {
+            n_attempts: AtomicUsize::new(self.n_attempts),
+            n_retry: AtomicUsize::new(self.n_retry),
+            n_error: AtomicUsize::new(self.n_error),
+            n_read: AtomicUsize::new(self.n_read),
+            n_redundant_read: AtomicUsize::new(self.n_redundant_read),
+            n_read_after_write: AtomicUsize::new(self.n_read_after_write),
+            n_write: AtomicUsize::new(self.n_write),
+        }
+    }
+}
+
+// Fast per-thread xorshift64* PRNG for jittered contention backoff on SSER+ retries.
+thread_local!(static BACKOFF_SEED: Cell<u64> = const { Cell::new(0) });
+
+#[inline]
+fn next_backoff_rand(tx_id: u64) -> u64 {
+    BACKOFF_SEED.with(|cell| {
+        let mut x = cell.get();
+        if x == 0 {
+            x = tx_id.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        }
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        cell.set(x);
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    })
+}
+
+/// Applies jittered exponential backoff after an SSER+ conflict to break symmetric
+/// encounter-time locking livelocks across threads.
+#[inline]
+fn contention_backoff(failures: u32, tx_id: u64) {
+    if failures <= 6 {
+        let mask = (1u64 << failures) - 1;
+        let spins = (next_backoff_rand(tx_id) & mask) + 1;
+        for _ in 0..spins {
+            std::hint::spin_loop();
+        }
+    } else if failures <= 10 {
+        let spins = (next_backoff_rand(tx_id) & 0xFF) + 1;
+        for _ in 0..spins {
+            std::hint::spin_loop();
+        }
+        if failures.is_multiple_of(2) {
+            std::thread::yield_now();
+        }
+    } else {
+        std::thread::yield_now();
+    }
+}
 
 /// Identifies any transactional slot accessed within a [`Transaction`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -225,7 +295,7 @@ pub struct Transaction {
     reads: ReadSet,
     writes: WriteSet,
     #[cfg(feature = "profiling")]
-    tallies: TransactionTallies,
+    tallies: RawTallies,
 }
 
 impl Drop for Transaction {
@@ -253,7 +323,7 @@ impl Transaction {
             reads: ReadSet::default(),
             writes: WriteSet::default(),
             #[cfg(feature = "profiling")]
-            tallies: TransactionTallies::default(),
+            tallies: RawTallies::default(),
         }
     }
 
@@ -262,6 +332,66 @@ impl Transaction {
         // SAFETY: `self.target` originates from `&dyn SserpTarget` in `Transaction::new` and
         // `Transaction` is never returned or moved out of the enclosing `Transaction::with*` frame.
         unsafe { &*self.target }
+    }
+}
+
+/// Core unified execution engine
+impl Transaction {
+    fn run_loop<M, T, F, C, E>(
+        target: &M,
+        mut control: C,
+        f: F,
+    ) -> (TransactionResult<T, E>, Transaction)
+    where
+        M: SserpTarget,
+        F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
+        C: FnMut(StmError) -> TransactionControl,
+    {
+        let _guard = TransactionGuard::new();
+        let mut transaction = Transaction::new(target);
+        let mut failures: u32 = 0;
+
+        loop {
+            #[cfg(feature = "profiling")]
+            {
+                transaction.tallies.n_attempts += 1;
+            }
+            match f(&mut transaction) {
+                Ok(t) => {
+                    if transaction.commit() {
+                        return (TransactionResult::Validated(t), transaction);
+                    }
+                    #[cfg(feature = "profiling")]
+                    {
+                        transaction.tallies.n_error += 1;
+                    }
+                    transaction.clear();
+                    failures = failures.saturating_add(1);
+                    contention_backoff(failures, transaction.id);
+                }
+                Err(TransactionError::Abort(err)) => {
+                    transaction.clear();
+                    return (TransactionResult::Cancelled(err), transaction);
+                }
+                Err(TransactionError::Stm(err)) => {
+                    #[cfg(feature = "profiling")]
+                    transaction.tally_error(err);
+                    transaction.clear();
+                    if let TransactionControl::Abort = control(err) {
+                        return (TransactionResult::Abandoned, transaction);
+                    }
+                    match err {
+                        StmError::Failure => {
+                            failures = failures.saturating_add(1);
+                            contention_backoff(failures, transaction.id);
+                        }
+                        StmError::Retry => {
+                            std::thread::yield_now();
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -276,40 +406,22 @@ impl Transaction {
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
     {
         match Transaction::with_control(target, |_| TransactionControl::Retry, f) {
-            Some(t) => t,
-            None => unreachable!(),
+            TransactionResult::Validated(t) => t,
+            TransactionResult::Abandoned => unreachable!(),
         }
     }
 
     /// Run a function with a transaction scoped to `target` and controlled by `control`.
     ///
     /// `control` can steer the control flow and abort early on retry/failure signals.
-    pub fn with_control<M, T, F, C>(target: &M, mut control: C, f: F) -> Option<T>
+    pub fn with_control<M, T, F, C>(target: &M, control: C, f: F) -> TransactionResult<T, !>
     where
         M: SserpTarget,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
         C: FnMut(StmError) -> TransactionControl,
     {
-        let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::new(target);
-
-        loop {
-            match f(&mut transaction) {
-                Ok(t) => {
-                    if transaction.commit() {
-                        return Some(t);
-                    }
-                }
-                Err(e) => {
-                    if let TransactionControl::Abort = control(e) {
-                        transaction.clear();
-                        return None;
-                    }
-                }
-            }
-
-            transaction.clear();
-        }
+        let (res, _) = Self::run_loop(target, control, |tx| f(tx).map_err(TransactionError::Stm));
+        res
     }
 
     /// Run a fallible function with a transaction scoped to `target`.
@@ -322,24 +434,10 @@ impl Transaction {
         M: SserpTarget,
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
     {
-        let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::new(target);
-
-        loop {
-            match f(&mut transaction) {
-                Ok(t) => {
-                    if transaction.commit() {
-                        return Ok(t);
-                    }
-                }
-                Err(TransactionError::Abort(err)) => {
-                    transaction.clear();
-                    return Err(err);
-                }
-                Err(TransactionError::Stm(_)) => {}
-            }
-
-            transaction.clear();
+        match Self::with_control_and_err(target, |_| TransactionControl::Retry, f) {
+            TransactionResult::Validated(t) => Ok(t),
+            TransactionResult::Cancelled(err) => Err(err),
+            TransactionResult::Abandoned => unreachable!(),
         }
     }
 
@@ -349,7 +447,7 @@ impl Transaction {
     /// control-flow abandonment.
     pub fn with_control_and_err<M, T, F, C, E>(
         target: &M,
-        mut control: C,
+        control: C,
         f: F,
     ) -> TransactionResult<T, E>
     where
@@ -357,30 +455,8 @@ impl Transaction {
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
         C: FnMut(StmError) -> TransactionControl,
     {
-        let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::new(target);
-
-        loop {
-            match f(&mut transaction) {
-                Ok(t) => {
-                    if transaction.commit() {
-                        return TransactionResult::Validated(t);
-                    }
-                }
-                Err(TransactionError::Abort(err)) => {
-                    transaction.clear();
-                    return TransactionResult::Cancelled(err);
-                }
-                Err(TransactionError::Stm(err)) => {
-                    if let TransactionControl::Abort = control(err) {
-                        transaction.clear();
-                        return TransactionResult::Abandoned;
-                    }
-                }
-            }
-
-            transaction.clear();
-        }
+        let (res, _) = Self::run_loop(target, control, f);
+        res
     }
 
     /// Run a function with a transaction scoped to `target` and return collected
@@ -394,8 +470,8 @@ impl Transaction {
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
     {
         match Transaction::profile_with_control(target, |_| TransactionControl::Retry, f) {
-            (Some(t), tallies) => (t, tallies),
-            (None, _) => unreachable!(),
+            (TransactionResult::Validated(t), tallies) => (t, tallies),
+            (TransactionResult::Abandoned, _) => unreachable!(),
         }
     }
 
@@ -403,39 +479,16 @@ impl Transaction {
     #[cfg(feature = "profiling")]
     pub fn profile_with_control<M, T, F, C>(
         target: &M,
-        mut control: C,
+        control: C,
         f: F,
-    ) -> (Option<T>, TransactionTallies)
+    ) -> (TransactionResult<T, !>, TransactionTallies)
     where
         M: SserpTarget,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
         C: FnMut(StmError) -> TransactionControl,
     {
-        let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::new(target);
-
-        loop {
-            transaction
-                .tallies
-                .n_attempts
-                .fetch_add(1, Ordering::Relaxed);
-            match f(&mut transaction) {
-                Ok(t) => {
-                    if transaction.commit() {
-                        return (Some(t), transaction.finish_tallies());
-                    }
-                }
-                Err(e) => {
-                    transaction.tally_error(e);
-                    if let TransactionControl::Abort = control(e) {
-                        transaction.clear();
-                        return (None, transaction.finish_tallies());
-                    }
-                }
-            }
-
-            transaction.clear();
-        }
+        let (res, tx) = Self::run_loop(target, control, |tx| f(tx).map_err(TransactionError::Stm));
+        (res, tx.tallies.into_atomic())
     }
 
     /// Run a fallible transaction scoped to `target` and return collected [`TransactionTallies`].
@@ -446,28 +499,10 @@ impl Transaction {
         M: SserpTarget,
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
     {
-        let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::new(target);
-
-        loop {
-            transaction
-                .tallies
-                .n_attempts
-                .fetch_add(1, Ordering::Relaxed);
-            match f(&mut transaction) {
-                Ok(t) => {
-                    if transaction.commit() {
-                        return (Ok(t), transaction.finish_tallies());
-                    }
-                }
-                Err(TransactionError::Abort(err)) => {
-                    transaction.clear();
-                    return (Err(err), transaction.finish_tallies());
-                }
-                Err(TransactionError::Stm(err)) => transaction.tally_error(err),
-            }
-
-            transaction.clear();
+        match Self::profile_with_control_and_err(target, |_| TransactionControl::Retry, f) {
+            (TransactionResult::Validated(t), tallies) => (Ok(t), tallies),
+            (TransactionResult::Cancelled(err), tallies) => (Err(err), tallies),
+            (TransactionResult::Abandoned, _) => unreachable!(),
         }
     }
 
@@ -476,7 +511,7 @@ impl Transaction {
     #[cfg(feature = "profiling")]
     pub fn profile_with_control_and_err<M, T, F, C, E>(
         target: &M,
-        mut control: C,
+        control: C,
         f: F,
     ) -> (TransactionResult<T, E>, TransactionTallies)
     where
@@ -484,41 +519,8 @@ impl Transaction {
         F: Fn(&mut Transaction) -> TransactionClosureResult<T, E>,
         C: FnMut(StmError) -> TransactionControl,
     {
-        let _guard = TransactionGuard::new();
-        let mut transaction = Transaction::new(target);
-
-        loop {
-            transaction
-                .tallies
-                .n_attempts
-                .fetch_add(1, Ordering::Relaxed);
-            match f(&mut transaction) {
-                Ok(t) => {
-                    if transaction.commit() {
-                        return (
-                            TransactionResult::Validated(t),
-                            transaction.finish_tallies(),
-                        );
-                    }
-                }
-                Err(TransactionError::Abort(err)) => {
-                    transaction.clear();
-                    return (
-                        TransactionResult::Cancelled(err),
-                        transaction.finish_tallies(),
-                    );
-                }
-                Err(TransactionError::Stm(err)) => {
-                    transaction.tally_error(err);
-                    if let TransactionControl::Abort = control(err) {
-                        transaction.clear();
-                        return (TransactionResult::Abandoned, transaction.finish_tallies());
-                    }
-                }
-            }
-
-            transaction.clear();
-        }
+        let (res, tx) = Self::run_loop(target, control, f);
+        (res, tx.tallies.into_atomic())
     }
 }
 
@@ -528,14 +530,16 @@ impl Transaction {
     #[allow(clippy::missing_errors_doc)]
     pub fn read<V: TransactionalVar>(&mut self, var: &V) -> StmClosureResult<V::Value> {
         #[cfg(feature = "profiling")]
-        self.tallies.n_read.fetch_add(1, Ordering::Relaxed);
+        {
+            self.tallies.n_read += 1;
+        }
 
         let key = var.slot_key();
         if let Some(write) = self.writes.get(&key) {
             #[cfg(feature = "profiling")]
-            self.tallies
-                .n_read_after_write
-                .fetch_add(1, Ordering::Relaxed);
+            {
+                self.tallies.n_read_after_write += 1;
+            }
             return Ok(V::decode_write(&write.payload));
         }
 
@@ -545,9 +549,9 @@ impl Transaction {
 
         if let Some(read) = self.reads.get(&key) {
             #[cfg(feature = "profiling")]
-            self.tallies
-                .n_redundant_read
-                .fetch_add(1, Ordering::Relaxed);
+            {
+                self.tallies.n_redundant_read += 1;
+            }
             if read.timestamp != timestamp {
                 return Err(StmError::Failure);
             }
@@ -576,7 +580,9 @@ impl Transaction {
     #[allow(clippy::missing_errors_doc)]
     pub fn write<V: TransactionalVar>(&mut self, var: &V, value: V::Value) -> StmClosureResult<()> {
         #[cfg(feature = "profiling")]
-        self.tallies.n_write.fetch_add(1, Ordering::Relaxed);
+        {
+            self.tallies.n_write += 1;
+        }
 
         let payload = V::encode_write(value);
         let key = var.slot_key();
@@ -646,13 +652,15 @@ impl Transaction {
         decode: impl FnOnce(&WritePayload) -> T,
     ) -> StmClosureResult<T> {
         #[cfg(feature = "profiling")]
-        self.tallies.n_read.fetch_add(1, Ordering::Relaxed);
+        {
+            self.tallies.n_read += 1;
+        }
 
         if let Some(write) = self.writes.get(&key) {
             #[cfg(feature = "profiling")]
-            self.tallies
-                .n_read_after_write
-                .fetch_add(1, Ordering::Relaxed);
+            {
+                self.tallies.n_read_after_write += 1;
+            }
             return Ok(decode(&write.payload));
         }
 
@@ -662,9 +670,9 @@ impl Transaction {
 
         if let Some(read) = self.reads.get(&key) {
             #[cfg(feature = "profiling")]
-            self.tallies
-                .n_redundant_read
-                .fetch_add(1, Ordering::Relaxed);
+            {
+                self.tallies.n_redundant_read += 1;
+            }
             if read.timestamp != timestamp {
                 return Err(StmError::Failure);
             }
@@ -698,7 +706,9 @@ impl Transaction {
         unlock_restore: impl FnOnce(u64, u64),
     ) -> StmClosureResult<()> {
         #[cfg(feature = "profiling")]
-        self.tallies.n_write.fetch_add(1, Ordering::Relaxed);
+        {
+            self.tallies.n_write += 1;
+        }
 
         if let Some(write) = self.writes.get_mut(&key) {
             write.payload = payload;
@@ -824,48 +834,14 @@ impl Transaction {
     }
 
     #[cfg(feature = "profiling")]
-    fn tally_error(&self, err: StmError) {
+    fn tally_error(&mut self, err: StmError) {
         match err {
             StmError::Failure => {
-                self.tallies.n_error.fetch_add(1, Ordering::Relaxed);
+                self.tallies.n_error += 1;
             }
             StmError::Retry => {
-                self.tallies.n_retry.fetch_add(1, Ordering::Relaxed);
+                self.tallies.n_retry += 1;
             }
         }
-    }
-
-    #[cfg(feature = "profiling")]
-    fn finish_tallies(&self) -> TransactionTallies {
-        let tallies = TransactionTallies::default();
-        tallies.n_attempts.store(
-            self.tallies.n_attempts.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        tallies.n_retry.store(
-            self.tallies.n_retry.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        tallies.n_error.store(
-            self.tallies.n_error.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        tallies.n_read.store(
-            self.tallies.n_read.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        tallies.n_redundant_read.store(
-            self.tallies.n_redundant_read.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        tallies.n_read_after_write.store(
-            self.tallies.n_read_after_write.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        tallies.n_write.store(
-            self.tallies.n_write.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        tallies
     }
 }

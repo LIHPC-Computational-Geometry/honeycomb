@@ -9,7 +9,7 @@ use crate::{
     },
     cmap::{CMap2, CMapBuilder, EdgeIdType, FaceIdType, OrbitPolicy, VertexIdType},
     geometry::Vertex2,
-    stm::{StmError, Transaction, TransactionControl, atomically},
+    stm::{StmError, Transaction, TransactionControl, TransactionResult, atomically},
 };
 
 // --- basic structure implementation
@@ -511,7 +511,7 @@ fn test_attribute_operations_with_failed_txtion() {
         manager.write_attribute(t, 0, Temperature::from(25.0))
     });
 
-    let _: Option<()> = Transaction::with_control(
+    let res: TransactionResult<()> = Transaction::with_control(
         &manager,
         |_err| TransactionControl::Abort,
         |t| {
@@ -521,6 +521,7 @@ fn test_attribute_operations_with_failed_txtion() {
             Err(StmError::Failure)
         },
     );
+    assert!(res.failed());
 
     // Verify original values remained unchanged
     atomically(&manager, |t| {

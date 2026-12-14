@@ -293,11 +293,11 @@ fn abort_and_with_control() {
 
     let read = TI32::new(42);
     let x = Transaction::with_control(&(), |_| TransactionControl::Abort, |tx| read.read(tx));
-    assert_eq!(x, Some(42));
+    assert_eq!(x, TransactionResult::Validated(42));
 
-    let y: Option<i32> =
+    let y: TransactionResult<i32> =
         Transaction::with_control(&(), |_| TransactionControl::Abort, |_| Err(StmError::Retry));
-    assert_eq!(y, None);
+    assert_eq!(y, TransactionResult::Abandoned);
 
     let z: TransactionResult<i32, MyError> = Transaction::with_control_and_err(
         &(),
