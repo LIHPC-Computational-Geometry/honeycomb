@@ -7,10 +7,8 @@ use rustc_hash::FxHashMap;
 
 use crate::cmap::{LinkError, NULL_DART_ID};
 use crate::stm::{
-    StmClosureResult, Transaction, TransactionClosureResult, abort,
-    meta::{is_locked, timestamp_of},
-    slots::TDartSlot,
-    transaction::unpack_beta_key,
+    StmClosureResult, Transaction, TransactionClosureResult, abort, meta::is_locked,
+    slots::TDartSlot, transaction::unpack_beta_key,
 };
 
 use super::identifiers::DartIdType;
@@ -134,8 +132,8 @@ impl<const N: usize> BetaFunctions<N> {
                 }
             } else {
                 let (beta, dart) = unpack_beta_key(key);
-                let meta = self[(beta, dart)].load_meta_acquire();
-                if is_locked(meta) || timestamp_of(meta) != read_ts {
+                let word = self[(beta, dart)].load_meta_acquire();
+                if is_locked(word) || TDartSlot::timestamp_of_word(word) != read_ts {
                     return false;
                 }
             }

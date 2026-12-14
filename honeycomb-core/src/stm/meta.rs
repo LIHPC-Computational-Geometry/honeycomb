@@ -19,6 +19,14 @@ const FLAG_BIT: u64 = 1 << 1;
 /// across both 63-bit and 62-bit flag-packed metadata words).
 pub(crate) const MAX_TIMESTAMP: u64 = u64::MAX >> 2;
 
+/// Maximum representable 31-bit timestamp or thread-local transaction identifier for
+/// packed 8-byte `u32` slots ([`TDartSlot`][super::slots::TDartSlot]).
+///
+/// SSER+ timestamps advance along causal chains (`clock + 1`), not globally across
+/// independent transactions, so $2^{31} - 1 \approx 2.14 \times 10^9$ covers all
+/// practical meshing workflows. Overflowing this bound panics rather than wrapping.
+pub(crate) const MAX_TIMESTAMP_31: u64 = (1u64 << 31) - 1;
+
 /// Returns `true` if `meta` currently represents an active write lock.
 #[inline]
 pub(crate) const fn is_locked(meta: u64) -> bool {

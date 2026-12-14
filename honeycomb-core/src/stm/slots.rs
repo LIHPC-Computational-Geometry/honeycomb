@@ -6,7 +6,7 @@
 
 use std::cell::UnsafeCell;
 use std::fmt::{self, Debug};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use atomic::Atomic;
 
@@ -14,13 +14,14 @@ use crate::cmap::DartIdType;
 use crate::geometry::{CoordsFloat, Vertex2, Vertex3};
 
 use super::meta::{
-    flag_of_62, is_locked, make_unlocked, make_unlocked_62, store_flag_atomic_62, timestamp_of,
-    timestamp_of_62, try_acquire_meta, try_acquire_meta_62, unlock_restore_meta,
+    MAX_TIMESTAMP_31, flag_of_62, is_locked, make_unlocked, make_unlocked_62, store_flag_atomic_62,
+    timestamp_of, timestamp_of_62, try_acquire_meta, try_acquire_meta_62, unlock_restore_meta,
     unlock_restore_meta_62,
 };
 
 const _: () = assert!(size_of::<DartIdType>() == size_of::<u32>());
 const _: () = assert!(size_of::<TBoolSlot>() == 8);
+const _: () = assert!(size_of::<TDartSlot>() == 8);
 const _: () = assert!(size_of::<TVertex2<f64>>() == 24);
 const _: () = assert!(size_of::<TVertex3<f64>>() == 32);
 
@@ -127,69 +128,120 @@ impl TBoolSlot {
 }
 
 /// Inline lockless transactional `DartIdType` (`u32`) slot used by `BetaFunctions`.
+///
+/// Packs both the 32-bit dart identifier and the 32-bit SSER+ metadata word into a single
+/// `AtomicU64`:
+/// - Bits `32..64`: committed `DartIdType` (`u32`) — preserved across lock acquisition so
+///   quiescent `read_atomic` and rollback never lose the pre-lock value.
+/// - Bits `1..32`: 31-bit SSER+ version timestamp (when unlocked) or thread-local `tx_id`
+///   (when locked).
+/// - Bit `0`: lock bit (`0` = unlocked, `1` = locked).
+///
+/// # Assumptions
+///
+/// This 8-byte layout halves `BetaFunctions` memory (24 B/dart in 2D, 32 B/dart in 3D) and
+/// makes transactional beta reads a single wait-free `Acquire` load with no seqlock fence.
+/// It assumes that:
+/// 1. The longest causal chain of dependent commits touching a single map stays below
+///    `2^31 - 1` (~2.14 billion commits).
+/// 2. Total OS threads that execute STM transactions in a process stay below `2^31 - 1`.
+///
+/// Exceeding either bound panics explicitly rather than silently wrapping.
 pub struct TDartSlot {
-    meta: AtomicU64,
-    value: AtomicU32,
+    word: AtomicU64,
 }
 
 impl TDartSlot {
+    const VAL_MASK: u64 = 0xFFFF_FFFF_0000_0000;
+    const META_MASK: u64 = 0x0000_0000_FFFF_FFFF;
+
+    #[inline]
+    const fn pack_unlocked(val: DartIdType, ts: u64) -> u64 {
+        ((val as u64) << 32) | (ts << 1)
+    }
+
+    #[inline]
+    const fn unpack_val(word: u64) -> DartIdType {
+        (word >> 32) as DartIdType
+    }
+
+    #[inline]
+    pub(crate) const fn timestamp_of_word(word: u64) -> u64 {
+        (word & Self::META_MASK) >> 1
+    }
+
     #[inline]
     pub(crate) const fn new(val: DartIdType) -> Self {
         Self {
-            meta: AtomicU64::new(make_unlocked(0)),
-            value: AtomicU32::new(val),
+            word: AtomicU64::new(Self::pack_unlocked(val, 0)),
         }
     }
 
     #[inline]
     pub(crate) fn load_consistent(&self) -> Option<(DartIdType, u64)> {
-        let m1 = self.meta.load(Ordering::Acquire);
-        if is_locked(m1) {
+        let w = self.word.load(Ordering::Acquire);
+        if is_locked(w) {
             return None;
         }
-        let val = self.value.load(Ordering::Relaxed);
-        std::sync::atomic::fence(Ordering::Acquire);
-        let m2 = self.meta.load(Ordering::Relaxed);
-        if m1 != m2 {
-            return None;
-        }
-        Some((val, timestamp_of(m1)))
+        Some((Self::unpack_val(w), Self::timestamp_of_word(w)))
     }
 
     #[inline]
     pub(crate) fn load_locked(&self) -> DartIdType {
-        self.value.load(Ordering::Relaxed)
+        Self::unpack_val(self.word.load(Ordering::Relaxed))
     }
 
     #[inline]
     pub(crate) fn load_meta_acquire(&self) -> u64 {
-        self.meta.load(Ordering::Acquire)
+        self.word.load(Ordering::Acquire)
     }
 
     #[inline]
     pub(crate) fn read_atomic(&self) -> DartIdType {
-        self.value.load(Ordering::Acquire)
+        Self::unpack_val(self.word.load(Ordering::Acquire))
     }
 
     #[inline]
     pub(crate) fn write_atomic(&self, val: DartIdType) {
-        self.value.store(val, Ordering::Release);
+        let cur = self.word.load(Ordering::Relaxed);
+        let next = ((val as u64) << 32) | (cur & Self::META_MASK);
+        self.word.store(next, Ordering::Release);
     }
 
     #[inline]
     pub(crate) fn try_acquire(&self, tx_id: u64) -> Option<u64> {
-        try_acquire_meta(&self.meta, tx_id)
+        assert!(
+            tx_id != 0 && tx_id <= MAX_TIMESTAMP_31,
+            "SSER+ 31-bit TDartSlot tx_id overflow"
+        );
+        let w = self.word.load(Ordering::Acquire);
+        if is_locked(w) {
+            return None;
+        }
+        let locked = (w & Self::VAL_MASK) | (tx_id << 1) | 1;
+        self.word
+            .compare_exchange(w, locked, Ordering::AcqRel, Ordering::Relaxed)
+            .ok()
+            .map(Self::timestamp_of_word)
     }
 
     #[inline]
     pub(crate) fn unlock_restore(&self, tx_id: u64, prev_ts: u64) {
-        unlock_restore_meta(&self.meta, tx_id, prev_ts);
+        let cur = self.word.load(Ordering::Relaxed);
+        let prev_val = cur & Self::VAL_MASK;
+        debug_assert_eq!(cur, prev_val | (tx_id << 1) | 1);
+        self.word
+            .store(prev_val | (prev_ts << 1), Ordering::Release);
     }
 
     #[inline]
     pub(crate) fn commit_store(&self, val: DartIdType, commit_ts: u64) {
-        self.value.store(val, Ordering::Relaxed);
-        self.meta.store(make_unlocked(commit_ts), Ordering::Release);
+        assert!(
+            commit_ts <= MAX_TIMESTAMP_31,
+            "SSER+ 31-bit TDartSlot timestamp overflow"
+        );
+        self.word
+            .store(Self::pack_unlocked(val, commit_ts), Ordering::Release);
     }
 }
 

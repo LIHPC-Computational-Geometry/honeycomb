@@ -13,6 +13,14 @@
 //! - Do not nest [`atomically`] calls; nested transactions panic at runtime. Instead, pass
 //!   `&mut Transaction` into inner helpers.
 //! - Do not mix external locks with transactions.
+//!
+//! ## Timestamp bounds
+//!
+//! Map beta slots (`TDartSlot`) pack a 32-bit dart identifier alongside a 31-bit SSER+ version
+//! timestamp and 1 lock bit inside a single `AtomicU64` (halving `BetaFunctions` memory and
+//! avoiding seqlock fences on reads). Consequently, causal chains of dependent commits touching
+//! a single map's beta functions (as well as total STM-executing OS threads per process) must
+//! stay below `2^31 - 1` (~2.14 billion); exceeding this bound panics rather than wrapping.
 
 pub(crate) mod meta;
 mod primitives;
