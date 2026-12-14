@@ -7,11 +7,11 @@ use std::any::{Any, type_name};
 use std::fmt::Debug;
 
 use downcast_rs::{Downcast, impl_downcast};
-use fast_stm::TransactionClosureResult;
+use rustc_hash::FxHashMap;
 
 use crate::attributes::AttributeError;
 use crate::cmap::{DartIdType, OrbitPolicy};
-use crate::stm::{StmClosureResult, Transaction};
+use crate::stm::{AttrWriteLog, StmClosureResult, Transaction, TransactionClosureResult};
 
 /// # Generic attribute trait
 ///
@@ -233,6 +233,21 @@ pub trait UnknownAttributeStorage: Any + Debug + Downcast {
         rhs_out: DartIdType,
         inp: DartIdType,
     ) -> TransactionClosureResult<(), AttributeError>;
+
+    /// Validate all logged read timestamps for this attribute storage against current
+    /// slot metadata and its buffered write map.
+    #[doc(hidden)]
+    fn validate_reads(&self, reads: &FxHashMap<u32, u64>, writes: &dyn AttrWriteLog) -> bool;
+
+    /// Downcast `writes` once to this storage's typed write map and commit every buffered
+    /// slot, releasing its SSER+ write lock with `commit_ts`.
+    #[doc(hidden)]
+    fn commit_writes(&self, writes: &mut dyn AttrWriteLog, commit_ts: u64);
+
+    /// Downcast `writes` once to this storage's typed write map and release every held
+    /// SSER+ write lock, restoring each slot's previous timestamp.
+    #[doc(hidden)]
+    fn unlock_writes(&self, writes: &mut dyn AttrWriteLog, tx_id: u64);
 }
 
 impl_downcast!(UnknownAttributeStorage);

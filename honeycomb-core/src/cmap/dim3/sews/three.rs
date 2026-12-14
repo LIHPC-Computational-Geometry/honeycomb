@@ -1,7 +1,6 @@
 //! 3D sew implementations
 
 use crate::{
-    attributes::{AttributeStorage, UnknownAttributeStorage},
     cmap::{
         CMap3, DartIdType, EdgeIdType, LinkError, NULL_DART_ID, OrbitPolicy, SewError, VertexIdType,
     },

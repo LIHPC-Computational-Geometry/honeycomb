@@ -44,7 +44,7 @@ pub fn dart_origin_tx<T: CoordsFloat>(
     let v_id = map.vertex_id_tx(trans, dart)?;
     match map.read_vertex_tx(trans, v_id)? {
         Some(vertex) => Ok(vertex),
-        None => Ok(try_getting_dart_origin_from_orbit(trans, map, dart)),
+        None => try_getting_dart_origin_from_orbit(trans, map, dart),
     }
 }
 
@@ -53,21 +53,21 @@ fn try_getting_dart_origin_from_orbit<T: CoordsFloat>(
     trans: &mut Transaction,
     map: &CMap2<T>,
     dart: u32,
-) -> Vertex2<T> {
+) -> Result<Vertex2<T>, StmError> {
     let mut found_vertex = Vertex2::<T>::from((T::zero(), T::zero()));
-    // Collect the orbit darts first to avoid borrowing issues
+    // Collect the orbit darts first to avoid borrowing issues; propagate STM errors
+    // so conflicts are retried instead of silently falling back to `(0, 0)`.
     let orbit_darts: Vec<u32> = map
         .orbit_tx(trans, OrbitPolicy::Vertex, dart)
-        .filter_map(|dart_result| dart_result.ok())
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
 
     for ve in orbit_darts {
-        if let Ok(Some(v)) = map.read_vertex_tx(trans, ve) {
+        if let Some(v) = map.read_vertex_tx(trans, ve)? {
             found_vertex = v;
             break;
         }
     }
-    found_vertex
+    Ok(found_vertex)
 }
 
 pub fn collect_face_darts_tx<T: CoordsFloat>(

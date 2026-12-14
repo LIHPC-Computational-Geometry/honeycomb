@@ -14,13 +14,14 @@ version.workspace    = true
 
 [features]
 par-internals = []
-profiling     = ["fast-stm/profiling"]
+profiling     = []
 
 # deps
 
 [dependencies]
+atomic.workspace      = true
+bytemuck.workspace    = true
 downcast-rs.workspace = true
-fast-stm              = { workspace = true, features = ["hash-registers"] }
 itertools.workspace   = true
 num-traits.workspace  = true
 rayon.workspace       = true

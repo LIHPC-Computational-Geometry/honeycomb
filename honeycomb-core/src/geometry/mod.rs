@@ -30,6 +30,7 @@ pub enum CoordsError {
 /// by the attribute system implementation.
 pub trait CoordsFloat:
     num_traits::Float
+    + bytemuck::NoUninit
     + Default
     + AddAssign
     + SubAssign
@@ -44,6 +45,7 @@ pub trait CoordsFloat:
 
 impl<
     T: num_traits::Float
+        + bytemuck::NoUninit
         + Default
         + AddAssign
         + SubAssign

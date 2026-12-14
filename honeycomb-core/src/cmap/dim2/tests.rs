@@ -113,7 +113,7 @@ fn example_test() {
 fn example_test_txtional() {
     // build a triangle
     let mut map: CMap2<f64> = CMapBuilder::<2>::from_n_darts(3).build().unwrap();
-    let res = atomically_with_err(|t| {
+    let res = atomically_with_err(&map, |t| {
         map.link_tx::<1>(t, 1, 2)?;
         map.link_tx::<1>(t, 2, 3)?;
         map.link_tx::<1>(t, 3, 1)?;
@@ -128,7 +128,7 @@ fn example_test_txtional() {
     let faces: Vec<_> = map.iter_faces().collect();
     assert_eq!(faces.len(), 1);
     assert_eq!(faces[0], 1);
-    atomically(|t| {
+    atomically(&map, |t| {
         let mut face = map.orbit_tx(t, OrbitPolicy::Face, 1);
         assert_eq!(face.next(), Some(Ok(1)));
         assert_eq!(face.next(), Some(Ok(2)));
@@ -139,7 +139,7 @@ fn example_test_txtional() {
 
     // build a second triangle
     map.allocate_used_darts(3);
-    let res = atomically_with_err(|t| {
+    let res = atomically_with_err(&map, |t| {
         map.link_tx::<1>(t, 4, 5)?;
         map.link_tx::<1>(t, 5, 6)?;
         map.link_tx::<1>(t, 6, 4)?;
@@ -153,7 +153,7 @@ fn example_test_txtional() {
     // checks
     let faces: Vec<_> = map.iter_faces().collect();
     assert_eq!(&faces, &[1, 4]);
-    atomically(|t| {
+    atomically(&map, |t| {
         let mut face = map.orbit_tx(t, OrbitPolicy::Face, 4);
         assert_eq!(face.next(), Some(Ok(4)));
         assert_eq!(face.next(), Some(Ok(5)));
@@ -163,14 +163,14 @@ fn example_test_txtional() {
     });
 
     // sew both triangles
-    atomically(|t| {
+    atomically(&map, |t| {
         // normally the error should be handled, but we're in a seq context
         assert!(map.sew_tx::<2>(t, 2, 4).is_ok());
         Ok(())
     });
 
     // checks
-    atomically(|t| {
+    atomically(&map, |t| {
         assert_eq!(map.beta_tx::<2>(t, 2)?, 4);
         assert_eq!(map.vertex_id_tx(t, 2)?, 2);
         assert_eq!(map.vertex_id_tx(t, 5)?, 2);
@@ -184,7 +184,7 @@ fn example_test_txtional() {
     assert_eq!(&edges, &[1, 2, 3, 5, 6]);
 
     // adjust bottom-right & top-left vertex position
-    atomically(|t| {
+    atomically(&map, |t| {
         assert_eq!(
             map.write_vertex_tx(t, 2, (1.0, 0.0))?,
             Some(Vertex2::from((1.5, 0.0)))
@@ -199,7 +199,7 @@ fn example_test_txtional() {
     });
 
     // separate the diagonal from the rest
-    atomically(|t| {
+    atomically(&map, |t| {
         assert!(map.unsew_tx::<1>(t, 1).is_ok());
         assert!(map.unsew_tx::<1>(t, 2).is_ok());
         assert!(map.unsew_tx::<1>(t, 6).is_ok());
@@ -207,13 +207,13 @@ fn example_test_txtional() {
         assert!(map.unsew_tx::<2>(t, 2).is_ok()); // this makes dart 2 and 4 free
         Ok(())
     });
-    atomically_with_err(|t| {
+    atomically_with_err(&map, |t| {
         map.release_dart_tx(t, 2)?;
         map.release_dart_tx(t, 4)?;
         Ok(())
     })
     .unwrap();
-    atomically(|t| {
+    atomically(&map, |t| {
         // sew the square back up
         assert!(map.sew_tx::<1>(t, 1, 5).is_ok());
         assert!(map.sew_tx::<1>(t, 6, 3).is_ok());
@@ -227,7 +227,7 @@ fn example_test_txtional() {
     assert_eq!(&edges, &[1, 3, 5, 6]);
     let vertices: Vec<_> = map.iter_vertices().collect();
     assert_eq!(&vertices, &[1, 3, 5, 6]);
-    atomically(|t| {
+    atomically(&map, |t| {
         assert_eq!(map.read_vertex_tx(t, 1)?, Some(Vertex2::from((0.0, 0.0))));
         assert_eq!(map.read_vertex_tx(t, 5)?, Some(Vertex2::from((1.0, 0.0))));
         assert_eq!(map.read_vertex_tx(t, 6)?, Some(Vertex2::from((1.0, 1.0))));
@@ -236,7 +236,7 @@ fn example_test_txtional() {
     });
     // darts
     assert_eq!(map.n_unused_darts(), 2); // there are unused darts since we removed the diagonal
-    atomically(|t| {
+    atomically(&map, |t| {
         assert_eq!(map.beta_rt_tx(t, 1, 1)?, 5);
         assert_eq!(map.beta_rt_tx(t, 1, 5)?, 6);
         assert_eq!(map.beta_rt_tx(t, 1, 6)?, 3);
@@ -255,7 +255,7 @@ fn reserve_darts() {
     );
     assert!(map.reserve_darts(100).is_err());
     assert!(
-        atomically_with_err(|t| map.reserve_darts_from_tx(t, 10, 40))
+        atomically_with_err(&map, |t| map.reserve_darts_from_tx(t, 10, 40))
             .is_ok_and(|s| s.len() == 10 && *s.first().unwrap() == 40 && *s.last().unwrap() == 49)
     );
 }
@@ -359,7 +359,7 @@ fn two_sew_no_b1() {
 fn two_sew_no_attributes() {
     let mut map: CMap2<f64> = CMap2::new(3);
     map.link::<2>(1, 3).unwrap();
-    let res = atomically_with_err(|t| map.sew_tx::<1>(t, 1, 2));
+    let res = atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 2));
     assert!(res.is_err_and(|e| e
         == SewError::FailedAttributeOp(AttributeError::InsufficientData(
             "merge",
@@ -377,7 +377,7 @@ fn two_sew_no_attributes_bis() {
     let mut map: CMap2<f64> = CMap2::new(4);
     map.link::<1>(1, 2).unwrap();
     map.link::<1>(3, 4).unwrap();
-    let res = atomically_with_err(|t| map.sew_tx::<2>(t, 1, 3));
+    let res = atomically_with_err(&map, |t| map.sew_tx::<2>(t, 1, 3));
     assert!(res.is_err_and(|e| e
         == SewError::FailedAttributeOp(AttributeError::InsufficientData(
             "merge",
@@ -438,7 +438,7 @@ fn one_sew_incomplete_beta() {
 fn one_sew_no_attributes() {
     let mut map: CMap2<f64> = CMap2::new(3);
     map.link::<2>(1, 3).unwrap();
-    let res = atomically_with_err(|t| map.sew_tx::<1>(t, 1, 2));
+    let res = atomically_with_err(&map, |t| map.sew_tx::<1>(t, 1, 2));
     assert!(res.is_err_and(|e| e
         == SewError::FailedAttributeOp(AttributeError::InsufficientData(
             "merge",
@@ -494,7 +494,7 @@ fn full_map_from_orbit() {
     // because the algorithm is consistent, we can predict the exact layout
     assert_eq!(&darts, &[3, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11]);
 
-    let darts_t: Vec<_> = atomically(|t| {
+    let darts_t: Vec<_> = atomically(&map, |t| {
         Ok(map
             .orbit_tx(t, OrbitPolicy::Custom(&[1, 2]), 3)
             .map(Result::unwrap)
@@ -515,21 +515,21 @@ fn orbit_variants() {
     assert_eq!(&face_linear, &[7, 8, 9, 10, 11]);
     assert_eq!(&face_custom, &[7, 11, 8, 10, 9]);
 
-    let face_t: Vec<_> = atomically(|t| {
+    let face_t: Vec<_> = atomically(&map, |t| {
         Ok(map
             .orbit_tx(t, OrbitPolicy::Face, 7)
             .map(Result::unwrap)
             .collect())
     });
     assert_eq!(face, face_t);
-    let face_linear_t: Vec<_> = atomically(|t| {
+    let face_linear_t: Vec<_> = atomically(&map, |t| {
         Ok(map
             .orbit_tx(t, OrbitPolicy::FaceLinear, 7)
             .map(Result::unwrap)
             .collect())
     });
     assert_eq!(face_linear, face_linear_t);
-    let face_custom_t: Vec<_> = atomically(|t| {
+    let face_custom_t: Vec<_> = atomically(&map, |t| {
         Ok(map
             .orbit_tx(t, OrbitPolicy::Custom(&[0, 1]), 7)
             .map(Result::unwrap)
@@ -543,14 +543,14 @@ fn orbit_variants() {
     assert_eq!(&vertex, &[4, 3, 7]);
     assert_eq!(&vertex_linear, &[4, 3]);
 
-    let vertex_t: Vec<_> = atomically(|t| {
+    let vertex_t: Vec<_> = atomically(&map, |t| {
         Ok(map
             .orbit_tx(t, OrbitPolicy::Vertex, 4)
             .map(Result::unwrap)
             .collect())
     });
     assert_eq!(vertex, vertex_t);
-    let vertex_linear_t: Vec<_> = atomically(|t| {
+    let vertex_linear_t: Vec<_> = atomically(&map, |t| {
         Ok(map
             .orbit_tx(t, OrbitPolicy::VertexLinear, 4)
             .map(Result::unwrap)
@@ -577,7 +577,7 @@ fn edge_from_orbit() {
     let map = simple_map();
     let face_orbit = map.orbit(OrbitPolicy::Edge, 1);
     let darts: Vec<DartIdType> = face_orbit.collect();
-    let darts_t: Vec<_> = atomically(|t| {
+    let darts_t: Vec<_> = atomically(&map, |t| {
         Ok(map
             .orbit_tx(t, OrbitPolicy::Edge, 1)
             .map(Result::unwrap)
@@ -588,7 +588,7 @@ fn edge_from_orbit() {
     assert_eq!(darts, darts_t);
     let other_face_orbit = map.orbit(OrbitPolicy::Custom(&[2]), 4);
     let other_darts: Vec<DartIdType> = other_face_orbit.collect();
-    let other_darts_t: Vec<_> = atomically(|t| {
+    let other_darts_t: Vec<_> = atomically(&map, |t| {
         Ok(map
             .orbit_tx(t, OrbitPolicy::Custom(&[2]), 4)
             .map(Result::unwrap)
@@ -779,7 +779,7 @@ fn sew_ordering_with_txtions() {
     loom::model(|| {
         // setup the map
         let map: CMap2<f64> = CMapBuilder::<2>::from_n_darts(5).build().unwrap();
-        let res = atomically_with_err(|t| {
+        let res = atomically_with_err(&map, |t| {
             map.link_tx::<2>(t, 1, 2)?;
             map.link_tx::<1>(t, 4, 5)?;
             map.write_vertex_tx(t, 2, Vertex2(1.0, 1.0))?;
@@ -801,7 +801,7 @@ fn sew_ordering_with_txtions() {
         // 2-sew before 1-sew: (1.25, 1.5)
 
         let t1 = loom::thread::spawn(move || {
-            atomically(|t| {
+            atomically(&*m1, |t| {
                 if let Err(e) = m1.sew_tx::<1>(t, 1, 3) {
                     match e {
                         TransactionError::Stm(e) => Err(e),
@@ -814,7 +814,7 @@ fn sew_ordering_with_txtions() {
         });
 
         let t2 = loom::thread::spawn(move || {
-            atomically(|t| {
+            atomically(&*m2, |t| {
                 if let Err(e) = m2.sew_tx::<2>(t, 3, 4) {
                     match e {
                         TransactionError::Stm(e) => Err(e),
@@ -830,7 +830,7 @@ fn sew_ordering_with_txtions() {
         t2.join().unwrap();
 
         // all path should result in the same topological result here
-        let (v2, v3, v5) = atomically(|t| {
+        let (v2, v3, v5) = atomically(&*arc, |t| {
             Ok((
                 arc.remove_vertex_tx(t, 2)?,
                 arc.remove_vertex_tx(t, 3)?,
@@ -841,7 +841,7 @@ fn sew_ordering_with_txtions() {
         assert!(v3.is_none());
         assert!(v5.is_none());
         assert_eq!(arc.orbit(OrbitPolicy::Vertex, 2).count(), 3);
-        atomically(|t| {
+        atomically(&*arc, |t| {
             assert_eq!(arc.read_vertex_tx(t, 2)?, None);
             assert_eq!(arc.read_vertex_tx(t, 3)?, None);
             assert_eq!(arc.read_vertex_tx(t, 5)?, None);
@@ -916,7 +916,7 @@ fn unsew_ordering_with_txtions() {
             .add_attribute::<Weight>()
             .build()
             .unwrap();
-        let res = atomically_with_err(|t| {
+        let res = atomically_with_err(&map, |t| {
             map.link_tx::<2>(t, 1, 2)?;
             map.link_tx::<2>(t, 3, 4)?;
             map.link_tx::<1>(t, 1, 3)?;
@@ -938,7 +938,7 @@ fn unsew_ordering_with_txtions() {
         // 2-unsew before 1-unsew: (W2, W3, W5) = (9, 8, 16)
 
         let t1 = loom::thread::spawn(move || {
-            atomically(|t| {
+            atomically(&*m1, |t| {
                 if let Err(e) = m1.unsew_tx::<1>(t, 1) {
                     match e {
                         TransactionError::Stm(e) => Err(e),
@@ -951,7 +951,7 @@ fn unsew_ordering_with_txtions() {
         });
 
         let t2 = loom::thread::spawn(move || {
-            atomically(|t| {
+            atomically(&*m2, |t| {
                 if let Err(e) = m2.unsew_tx::<2>(t, 3) {
                     match e {
                         TransactionError::Stm(e) => Err(e),
@@ -967,7 +967,7 @@ fn unsew_ordering_with_txtions() {
         t2.join().unwrap();
 
         // all path should result in the same topological result here
-        let (w2, w3, w5) = atomically(|t| {
+        let (w2, w3, w5) = atomically(&*arc, |t| {
             Ok((
                 arc.remove_attribute_tx::<Weight>(t, 2)?,
                 arc.remove_attribute_tx::<Weight>(t, 3)?,
@@ -980,7 +980,7 @@ fn unsew_ordering_with_txtions() {
         let w2 = w2.unwrap();
         let w3 = w3.unwrap();
         let w5 = w5.unwrap();
-        atomically(|t| {
+        atomically(&*arc, |t| {
             assert!(arc.read_attribute_tx::<Weight>(t, 2)?.is_none());
             assert!(arc.read_attribute_tx::<Weight>(t, 3)?.is_none());
             assert!(arc.read_attribute_tx::<Weight>(t, 5)?.is_none());

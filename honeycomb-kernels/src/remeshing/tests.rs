@@ -23,7 +23,7 @@ mod anchors {
     #[test]
     fn merge_vertex_eq_dim() {
         let storage: AttrSparseVec<VertexAnchor> = AttrSparseVec::new(13);
-        atomically(|t| {
+        atomically(&storage, |t| {
             storage.write(t, 1, VertexAnchor::Node(1))?;
             storage.write(t, 2, VertexAnchor::Node(1))?;
             storage.write(t, 3, VertexAnchor::Node(2))?;
@@ -40,35 +40,35 @@ mod anchors {
         });
 
         // Node merges
-        assert!(atomically_with_err(|t| storage.merge(t, 1, 1, 2)).is_ok());
-        assert!(atomically(|t| storage.read(t, 1)).is_some());
-        assert!(atomically(|t| storage.read(t, 2)).is_none());
-        assert!(atomically_with_err(|t| storage.merge(t, 1, 1, 3)).is_err());
-        assert!(atomically(|t| storage.read(t, 3)).is_some());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 1, 1, 2)).is_ok());
+        assert!(atomically(&storage, |t| storage.read(t, 1)).is_some());
+        assert!(atomically(&storage, |t| storage.read(t, 2)).is_none());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 1, 1, 3)).is_err());
+        assert!(atomically(&storage, |t| storage.read(t, 3)).is_some());
         // Curve merges
-        assert!(atomically_with_err(|t| storage.merge(t, 4, 4, 5)).is_ok());
-        assert!(atomically(|t| storage.read(t, 4)).is_some());
-        assert!(atomically(|t| storage.read(t, 5)).is_none());
-        assert!(atomically_with_err(|t| storage.merge(t, 6, 4, 6)).is_err());
-        assert!(atomically(|t| storage.read(t, 6)).is_some());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 4, 4, 5)).is_ok());
+        assert!(atomically(&storage, |t| storage.read(t, 4)).is_some());
+        assert!(atomically(&storage, |t| storage.read(t, 5)).is_none());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 6, 4, 6)).is_err());
+        assert!(atomically(&storage, |t| storage.read(t, 6)).is_some());
         // Surface merges
-        assert!(atomically_with_err(|t| storage.merge(t, 7, 7, 8)).is_ok());
-        assert!(atomically(|t| storage.read(t, 7)).is_some());
-        assert!(atomically(|t| storage.read(t, 8)).is_none());
-        assert!(atomically_with_err(|t| storage.merge(t, 7, 7, 9)).is_err());
-        assert!(atomically(|t| storage.read(t, 9)).is_some());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 7, 7, 8)).is_ok());
+        assert!(atomically(&storage, |t| storage.read(t, 7)).is_some());
+        assert!(atomically(&storage, |t| storage.read(t, 8)).is_none());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 7, 7, 9)).is_err());
+        assert!(atomically(&storage, |t| storage.read(t, 9)).is_some());
         // Body merges
-        assert!(atomically_with_err(|t| storage.merge(t, 11, 12, 11)).is_ok());
-        assert!(atomically(|t| storage.read(t, 11)).is_some());
-        assert!(atomically(|t| storage.read(t, 12)).is_none());
-        assert!(atomically_with_err(|t| storage.merge(t, 10, 10, 11)).is_err());
-        assert!(atomically(|t| storage.read(t, 11)).is_some());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 11, 12, 11)).is_ok());
+        assert!(atomically(&storage, |t| storage.read(t, 11)).is_some());
+        assert!(atomically(&storage, |t| storage.read(t, 12)).is_none());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 10, 10, 11)).is_err());
+        assert!(atomically(&storage, |t| storage.read(t, 11)).is_some());
     }
 
     #[test]
     fn merge_vertex_diff_dim() {
         let storage: AttrSparseVec<VertexAnchor> = AttrSparseVec::new(11);
-        atomically(|t| {
+        atomically(&storage, |t| {
             storage.write(t, 1, VertexAnchor::Node(1))?;
             storage.write(t, 2, VertexAnchor::Curve(2))?;
             storage.write(t, 3, VertexAnchor::Surface(3))?;
@@ -82,29 +82,53 @@ mod anchors {
             Ok(())
         });
 
-        assert!(atomically_with_err(|t| storage.merge(t, 3, 4, 3)).is_ok());
-        assert!(atomically(|t| storage.read(t, 3)).is_some_and(|v| v == VertexAnchor::Surface(3)));
-        assert!(atomically_with_err(|t| storage.merge(t, 2, 3, 2)).is_ok());
-        assert!(atomically(|t| storage.read(t, 2)).is_some_and(|v| v == VertexAnchor::Curve(2)));
-        assert!(atomically_with_err(|t| storage.merge(t, 1, 2, 1)).is_ok());
-        assert!(atomically(|t| storage.read(t, 1)).is_some_and(|v| v == VertexAnchor::Node(1)));
-        assert!(atomically_with_err(|t| storage.merge(t, 5, 1, 5)).is_ok());
-        assert!(atomically(|t| storage.read(t, 5)).is_some_and(|v| v == VertexAnchor::Node(1)));
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 3, 4, 3)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 3))
+                .is_some_and(|v| v == VertexAnchor::Surface(3))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 2, 3, 2)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 2))
+                .is_some_and(|v| v == VertexAnchor::Curve(2))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 1, 2, 1)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 1))
+                .is_some_and(|v| v == VertexAnchor::Node(1))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 5, 1, 5)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 5))
+                .is_some_and(|v| v == VertexAnchor::Node(1))
+        );
 
-        assert!(atomically_with_err(|t| storage.merge(t, 6, 10, 6)).is_ok());
-        assert!(atomically(|t| storage.read(t, 6)).is_some_and(|v| v == VertexAnchor::Node(10)));
-        assert!(atomically_with_err(|t| storage.merge(t, 8, 8, 9)).is_ok());
-        assert!(atomically(|t| storage.read(t, 8)).is_some_and(|v| v == VertexAnchor::Surface(8)));
-        assert!(atomically_with_err(|t| storage.merge(t, 7, 7, 8)).is_ok());
-        assert!(atomically(|t| storage.read(t, 7)).is_some_and(|v| v == VertexAnchor::Curve(9)));
-        assert!(atomically_with_err(|t| storage.merge(t, 6, 6, 7)).is_ok());
-        assert!(atomically(|t| storage.read(t, 6)).is_some_and(|v| v == VertexAnchor::Node(10)));
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 6, 10, 6)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 6))
+                .is_some_and(|v| v == VertexAnchor::Node(10))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 8, 8, 9)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 8))
+                .is_some_and(|v| v == VertexAnchor::Surface(8))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 7, 7, 8)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 7))
+                .is_some_and(|v| v == VertexAnchor::Curve(9))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 6, 6, 7)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 6))
+                .is_some_and(|v| v == VertexAnchor::Node(10))
+        );
     }
 
     #[test]
     fn merge_edge_eq_dim() {
         let storage: AttrSparseVec<EdgeAnchor> = AttrSparseVec::new(13);
-        atomically(|t| {
+        atomically(&storage, |t| {
             storage.write(t, 4, EdgeAnchor::Curve(1))?;
             storage.write(t, 5, EdgeAnchor::Curve(1))?;
             storage.write(t, 6, EdgeAnchor::Curve(2))?;
@@ -118,29 +142,29 @@ mod anchors {
         });
 
         // Curve merges
-        assert!(atomically_with_err(|t| storage.merge(t, 4, 4, 5)).is_ok());
-        assert!(atomically(|t| storage.read(t, 4)).is_some());
-        assert!(atomically(|t| storage.read(t, 5)).is_none());
-        assert!(atomically_with_err(|t| storage.merge(t, 6, 4, 6)).is_err());
-        assert!(atomically(|t| storage.read(t, 6)).is_some());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 4, 4, 5)).is_ok());
+        assert!(atomically(&storage, |t| storage.read(t, 4)).is_some());
+        assert!(atomically(&storage, |t| storage.read(t, 5)).is_none());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 6, 4, 6)).is_err());
+        assert!(atomically(&storage, |t| storage.read(t, 6)).is_some());
         // Surface merges
-        assert!(atomically_with_err(|t| storage.merge(t, 7, 7, 8)).is_ok());
-        assert!(atomically(|t| storage.read(t, 7)).is_some());
-        assert!(atomically(|t| storage.read(t, 8)).is_none());
-        assert!(atomically_with_err(|t| storage.merge(t, 7, 7, 9)).is_err());
-        assert!(atomically(|t| storage.read(t, 9)).is_some());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 7, 7, 8)).is_ok());
+        assert!(atomically(&storage, |t| storage.read(t, 7)).is_some());
+        assert!(atomically(&storage, |t| storage.read(t, 8)).is_none());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 7, 7, 9)).is_err());
+        assert!(atomically(&storage, |t| storage.read(t, 9)).is_some());
         // Body merges
-        assert!(atomically_with_err(|t| storage.merge(t, 11, 12, 11)).is_ok());
-        assert!(atomically(|t| storage.read(t, 11)).is_some());
-        assert!(atomically(|t| storage.read(t, 12)).is_none());
-        assert!(atomically_with_err(|t| storage.merge(t, 10, 10, 11)).is_err());
-        assert!(atomically(|t| storage.read(t, 11)).is_some());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 11, 12, 11)).is_ok());
+        assert!(atomically(&storage, |t| storage.read(t, 11)).is_some());
+        assert!(atomically(&storage, |t| storage.read(t, 12)).is_none());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 10, 10, 11)).is_err());
+        assert!(atomically(&storage, |t| storage.read(t, 11)).is_some());
     }
 
     #[test]
     fn merge_edge_diff_dim() {
         let storage: AttrSparseVec<EdgeAnchor> = AttrSparseVec::new(11);
-        atomically(|t| {
+        atomically(&storage, |t| {
             storage.write(t, 2, EdgeAnchor::Curve(2))?;
             storage.write(t, 3, EdgeAnchor::Surface(3))?;
             storage.write(t, 4, EdgeAnchor::Body(4))?;
@@ -152,25 +176,40 @@ mod anchors {
             Ok(())
         });
 
-        assert!(atomically_with_err(|t| storage.merge(t, 3, 4, 3)).is_ok());
-        assert!(atomically(|t| storage.read(t, 3)).is_some_and(|v| v == EdgeAnchor::Surface(3)));
-        assert!(atomically_with_err(|t| storage.merge(t, 2, 3, 2)).is_ok());
-        assert!(atomically(|t| storage.read(t, 2)).is_some_and(|v| v == EdgeAnchor::Curve(2)));
-        assert!(atomically_with_err(|t| storage.merge(t, 5, 2, 5)).is_ok());
-        assert!(atomically(|t| storage.read(t, 5)).is_some_and(|v| v == EdgeAnchor::Curve(2)));
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 3, 4, 3)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 3))
+                .is_some_and(|v| v == EdgeAnchor::Surface(3))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 2, 3, 2)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 2)).is_some_and(|v| v == EdgeAnchor::Curve(2))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 5, 2, 5)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 5)).is_some_and(|v| v == EdgeAnchor::Curve(2))
+        );
 
-        assert!(atomically_with_err(|t| storage.merge(t, 8, 8, 9)).is_ok());
-        assert!(atomically(|t| storage.read(t, 8)).is_some_and(|v| v == EdgeAnchor::Surface(8)));
-        assert!(atomically_with_err(|t| storage.merge(t, 7, 7, 8)).is_ok());
-        assert!(atomically(|t| storage.read(t, 7)).is_some_and(|v| v == EdgeAnchor::Curve(9)));
-        assert!(atomically_with_err(|t| storage.merge(t, 10, 10, 7)).is_ok());
-        assert!(atomically(|t| storage.read(t, 10)).is_some_and(|v| v == EdgeAnchor::Curve(9)));
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 8, 8, 9)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 8))
+                .is_some_and(|v| v == EdgeAnchor::Surface(8))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 7, 7, 8)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 7)).is_some_and(|v| v == EdgeAnchor::Curve(9))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 10, 10, 7)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 10))
+                .is_some_and(|v| v == EdgeAnchor::Curve(9))
+        );
     }
 
     #[test]
     fn merge_face_eq_dim() {
         let storage: AttrSparseVec<FaceAnchor> = AttrSparseVec::new(13);
-        atomically(|t| {
+        atomically(&storage, |t| {
             storage.write(t, 7, FaceAnchor::Surface(3))?;
             storage.write(t, 8, FaceAnchor::Surface(3))?;
             storage.write(t, 9, FaceAnchor::Surface(4))?;
@@ -181,23 +220,23 @@ mod anchors {
         });
 
         // Surface merges
-        assert!(atomically_with_err(|t| storage.merge(t, 7, 7, 8)).is_ok());
-        assert!(atomically(|t| storage.read(t, 7)).is_some());
-        assert!(atomically(|t| storage.read(t, 8)).is_none());
-        assert!(atomically_with_err(|t| storage.merge(t, 7, 7, 9)).is_err());
-        assert!(atomically(|t| storage.read(t, 9)).is_some());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 7, 7, 8)).is_ok());
+        assert!(atomically(&storage, |t| storage.read(t, 7)).is_some());
+        assert!(atomically(&storage, |t| storage.read(t, 8)).is_none());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 7, 7, 9)).is_err());
+        assert!(atomically(&storage, |t| storage.read(t, 9)).is_some());
         // Body merges
-        assert!(atomically_with_err(|t| storage.merge(t, 11, 12, 11)).is_ok());
-        assert!(atomically(|t| storage.read(t, 11)).is_some());
-        assert!(atomically(|t| storage.read(t, 12)).is_none());
-        assert!(atomically_with_err(|t| storage.merge(t, 10, 10, 11)).is_err());
-        assert!(atomically(|t| storage.read(t, 11)).is_some());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 11, 12, 11)).is_ok());
+        assert!(atomically(&storage, |t| storage.read(t, 11)).is_some());
+        assert!(atomically(&storage, |t| storage.read(t, 12)).is_none());
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 10, 10, 11)).is_err());
+        assert!(atomically(&storage, |t| storage.read(t, 11)).is_some());
     }
 
     #[test]
     fn merge_face_diff_dim() {
         let storage: AttrSparseVec<FaceAnchor> = AttrSparseVec::new(11);
-        atomically(|t| {
+        atomically(&storage, |t| {
             storage.write(t, 3, FaceAnchor::Surface(3))?;
             storage.write(t, 4, FaceAnchor::Body(4))?;
             storage.write(t, 5, FaceAnchor::Body(5))?;
@@ -207,21 +246,33 @@ mod anchors {
             Ok(())
         });
 
-        assert!(atomically_with_err(|t| storage.merge(t, 3, 4, 3)).is_ok());
-        assert!(atomically(|t| storage.read(t, 3)).is_some_and(|v| v == FaceAnchor::Surface(3)));
-        assert!(atomically_with_err(|t| storage.merge(t, 5, 3, 5)).is_ok());
-        assert!(atomically(|t| storage.read(t, 5)).is_some_and(|v| v == FaceAnchor::Surface(3)));
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 3, 4, 3)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 3))
+                .is_some_and(|v| v == FaceAnchor::Surface(3))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 5, 3, 5)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 5))
+                .is_some_and(|v| v == FaceAnchor::Surface(3))
+        );
 
-        assert!(atomically_with_err(|t| storage.merge(t, 8, 8, 9)).is_ok());
-        assert!(atomically(|t| storage.read(t, 8)).is_some_and(|v| v == FaceAnchor::Surface(8)));
-        assert!(atomically_with_err(|t| storage.merge(t, 10, 10, 8)).is_ok());
-        assert!(atomically(|t| storage.read(t, 10)).is_some_and(|v| v == FaceAnchor::Surface(8)));
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 8, 8, 9)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 8))
+                .is_some_and(|v| v == FaceAnchor::Surface(8))
+        );
+        assert!(atomically_with_err(&storage, |t| storage.merge(t, 10, 10, 8)).is_ok());
+        assert!(
+            atomically(&storage, |t| storage.read(t, 10))
+                .is_some_and(|v| v == FaceAnchor::Surface(8))
+        );
     }
 
     #[test]
     fn split_anchors() {
         let storage: AttrSparseVec<VertexAnchor> = AttrSparseVec::new(13);
-        atomically(|t| {
+        atomically(&storage, |t| {
             storage.write(t, 1, VertexAnchor::Node(1))?;
             storage.write(t, 4, VertexAnchor::Curve(1))?;
             storage.write(t, 7, VertexAnchor::Surface(3))?;
@@ -229,7 +280,7 @@ mod anchors {
             Ok(())
         });
 
-        atomically(|t| {
+        atomically(&storage, |t| {
             // Node split
             assert!(storage.split(t, 2, 3, 1).is_ok());
             assert!(storage.read(t, 1)?.is_none());
@@ -475,7 +526,8 @@ mod triangulate_and_classify {
         let faces = map.iter_faces().collect::<Vec<_>>();
         for f in faces {
             let nd = map.allocate_used_darts(2);
-            atomically_with_err(|t| earclip_cell_countercw(t, &map, f, &[nd, nd + 1])).unwrap();
+            atomically_with_err(&map, |t| earclip_cell_countercw(t, &map, f, &[nd, nd + 1]))
+                .unwrap();
         }
 
         // assert_eq!(classify_capture(&map), Ok(()));
@@ -502,7 +554,7 @@ mod triangulate_and_classify {
         for f in faces {
             let nd = map.allocate_used_darts(2);
             assert!(
-                atomically_with_err(|t| earclip_cell_countercw(t, &map, f, &[nd, nd + 1]))
+                atomically_with_err(&map, |t| earclip_cell_countercw(t, &map, f, &[nd, nd + 1]))
                     .is_err_and(|e| matches!(e, TriangulateError::OpFailed(_)))
             );
         }
@@ -528,7 +580,7 @@ mod triangulate_and_classify {
         let faces = map.iter_faces().collect::<Vec<_>>();
         for f in faces {
             let nd = map.allocate_used_darts(2);
-            atomically_with_err(|t| {
+            atomically_with_err(&map, |t| {
                 // the clean generalization would be to take each new edge (pair of new darts)
                 // and write the new anchor values
                 let anchor = map.remove_attribute_tx::<FaceAnchor>(t, f)?;
@@ -593,7 +645,7 @@ mod triangulate_and_classify {
         let faces = map.iter_faces().collect::<Vec<_>>();
         for f in faces {
             let nd = map.allocate_used_darts(2);
-            atomically_with_err(|t| {
+            atomically_with_err(&map, |t| {
                 // the clean generalization would be to take each new edge (pair of new darts)
                 // and write the new anchor values
                 let anchor = map.remove_attribute_tx::<FaceAnchor>(t, f)?;
@@ -668,13 +720,13 @@ mod triangulate_and_classify {
             classify_capture(&map).unwrap();
             // call on null
             assert_eq!(
-                atomically_with_err(|t| collapse_edge(t, &map, NULL_DART_ID)),
+                atomically_with_err(&map, |t| collapse_edge(t, &map, NULL_DART_ID)),
                 Err(EdgeCollapseError::NullEdge)
             );
 
             // quad on one side
             assert_eq!(
-                atomically_with_err(|t| collapse_edge(t, &map, 2)),
+                atomically_with_err(&map, |t| collapse_edge(t, &map, 2)),
                 Err(EdgeCollapseError::BadTopology)
             );
 
@@ -690,7 +742,7 @@ mod triangulate_and_classify {
             classify_capture(&map).unwrap();
 
             assert!(matches!(
-                atomically_with_err(|t| collapse_edge(t, &map, 2)),
+                atomically_with_err(&map, |t| collapse_edge(t, &map, 2)),
                 Err(EdgeCollapseError::NonCollapsibleEdge(_))
             ));
         }
@@ -709,7 +761,7 @@ mod triangulate_and_classify {
             classify_capture(&map).unwrap();
 
             // this collapses to average
-            let new_v = atomically_with_err(|t| collapse_edge(t, &map, 30)).unwrap();
+            let new_v = atomically_with_err(&map, |t| collapse_edge(t, &map, 30)).unwrap();
             assert_eq!(new_v, 24);
             assert!(
                 map.orbit(OrbitPolicy::Vertex, new_v as DartIdType)
@@ -721,7 +773,7 @@ mod triangulate_and_classify {
             );
 
             // this collapses to left vertex
-            let new_v = atomically_with_err(|t| collapse_edge(t, &map, 5)).unwrap();
+            let new_v = atomically_with_err(&map, |t| collapse_edge(t, &map, 5)).unwrap();
             assert_eq!(new_v, 2);
             assert!(
                 map.orbit(OrbitPolicy::Vertex, new_v as DartIdType)
@@ -733,7 +785,7 @@ mod triangulate_and_classify {
             );
 
             // this collapses to right vertex
-            let new_v = atomically_with_err(|t| collapse_edge(t, &map, 24)).unwrap();
+            let new_v = atomically_with_err(&map, |t| collapse_edge(t, &map, 24)).unwrap();
             assert_eq!(new_v, 21);
             assert!(
                 map.orbit(OrbitPolicy::Vertex, new_v as DartIdType)
@@ -760,18 +812,18 @@ mod swap {
         let map: CMap2<f64> = GridBuilder::<2, f64>::unit_triangles(1);
 
         assert!(
-            atomically_with_err(|t| swap_edge(t, &map, 0))
+            atomically_with_err(&map, |t| swap_edge(t, &map, 0))
                 .is_err_and(|e| e == EdgeSwapError::NullEdge)
         );
         assert!(
-            atomically_with_err(|t| swap_edge(t, &map, 1))
+            atomically_with_err(&map, |t| swap_edge(t, &map, 1))
                 .is_err_and(|e| e == EdgeSwapError::IncompleteEdge)
         );
 
         let map: CMap2<f64> = GridBuilder::<2, f64>::unit_grid(2);
 
         assert!(
-            atomically_with_err(|t| swap_edge(t, &map, 2))
+            atomically_with_err(&map, |t| swap_edge(t, &map, 2))
                 .is_err_and(|e| e == EdgeSwapError::BadTopology)
         );
     }
@@ -793,7 +845,7 @@ mod swap {
         let o6: Vec<_> = map.orbit(OrbitPolicy::FaceLinear, 6).collect();
         assert_eq!(&o6, &[6, 4, 5]);
 
-        assert!(atomically_with_err(|t| swap_edge(t, &map, 2)).is_ok());
+        assert!(atomically_with_err(&map, |t| swap_edge(t, &map, 2)).is_ok());
 
         // after
         //

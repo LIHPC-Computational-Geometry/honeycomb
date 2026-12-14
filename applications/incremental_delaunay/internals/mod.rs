@@ -99,7 +99,7 @@ pub fn delaunay_box_3d<T: CoordsFloat>(
     let r1n = brio_r1.len();
     brio_r1.into_iter().for_each(|p| {
         loop {
-            match atomically_with_err(|t| insert_points(t, &map, p)) {
+            match atomically_with_err(&map, |t| insert_points(t, &map, p)) {
                 Ok(last_inserted) => {
                     count += 1;
                     LAST_INSERTED.set(last_inserted);
@@ -158,7 +158,7 @@ pub fn delaunay_box_3d<T: CoordsFloat>(
             let refill_time = AtomicU64::new(0);
             round.into_par_iter().for_each(|p| {
                 loop {
-                    match atomically_with_err(|t| insert_points(t, &map, p)) {
+                    match atomically_with_err(&map, |t| insert_points(t, &map, p)) {
                         Ok(last_inserted) => {
                             let tid = rayon::current_thread_index().expect("E: unreachable");
                             counters[tid].fetch_add(1, Ordering::Relaxed);

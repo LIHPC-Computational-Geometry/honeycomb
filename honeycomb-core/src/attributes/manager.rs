@@ -11,7 +11,7 @@ use crate::attributes::{
     AttributeBind, AttributeError, AttributeStorage, AttributeUpdate, UnknownAttributeStorage,
 };
 use crate::cmap::{DartIdType, OrbitPolicy};
-use crate::stm::{StmClosureResult, Transaction, TransactionClosureResult};
+use crate::stm::{MapLogs, SserpTarget, StmClosureResult, Transaction, TransactionClosureResult};
 
 // convenience macros
 
@@ -101,6 +101,57 @@ pub(crate) struct AttrStorageManager {
 
 unsafe impl Send for AttrStorageManager {}
 unsafe impl Sync for AttrStorageManager {}
+
+impl AttrStorageManager {
+    #[inline]
+    fn get_map_by_bucket(&self, bucket: u8) -> &HashMap<TypeId, Box<dyn UnknownAttributeStorage>> {
+        match bucket {
+            0..=3 => &self.icells[bucket as usize],
+            4 => &self.others,
+            _ => unreachable!("invalid attribute orbit bucket"),
+        }
+    }
+}
+
+impl SserpTarget for AttrStorageManager {
+    fn validate_reads(&self, logs: &MapLogs) -> bool {
+        for (tid, log) in &logs.attrs {
+            if !log.reads.is_empty()
+                && !self.get_map_by_bucket(log.bucket)[tid].validate_reads(&log.reads, &*log.writes)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: u64) {
+        for (tid, log) in &mut logs.attrs {
+            if !log.writes.is_empty() {
+                self.get_map_by_bucket(log.bucket)[tid].commit_writes(&mut *log.writes, commit_ts);
+            }
+        }
+    }
+
+    fn unlock_writes(&self, logs: &mut MapLogs, tx_id: u64) {
+        for (tid, log) in &mut logs.attrs {
+            if !log.writes.is_empty() {
+                self.get_map_by_bucket(log.bucket)[tid].unlock_writes(&mut *log.writes, tx_id);
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn owns_component(&self, addr: usize) -> bool {
+        self.icells
+            .iter()
+            .chain(std::iter::once(&self.others))
+            .any(|m| {
+                m.values()
+                    .any(|s| std::ptr::from_ref(&**s).cast::<()>() as usize == addr)
+            })
+    }
+}
 
 /// **General methods**
 impl AttrStorageManager {

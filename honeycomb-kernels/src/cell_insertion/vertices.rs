@@ -270,7 +270,7 @@ pub fn insert_vertex_on_edge<T: CoordsFloat>(
 ///
 /// // split
 /// assert!(
-///     atomically_with_err(|t| insert_vertices_on_edge(
+///     atomically_with_err(&map, |t| insert_vertices_on_edge(
 ///         &map,
 ///         t,
 ///         1,
