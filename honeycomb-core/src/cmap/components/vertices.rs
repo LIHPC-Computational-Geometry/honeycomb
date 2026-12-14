@@ -5,97 +5,100 @@ use std::any::Any;
 #[cfg(feature = "par-internals")]
 use rayon::prelude::*;
 
+use rustc_hash::FxHashMap;
+
 use crate::attributes::{AttributeError, AttributeUpdate};
 use crate::cmap::{DartIdType, VertexIdType};
 use crate::geometry::{CoordsFloat, Vertex2, Vertex3};
 use crate::stm::{
-    SlotKey, StmClosureResult, Transaction, TransactionClosureResult, WritePayload, abort,
+    StmClosureResult, Transaction, TransactionClosureResult, VertexWritePayload, abort,
+    meta::{is_locked, timestamp_of},
     slots::{TVertex2, TVertex3},
 };
 
 #[inline]
-fn encode_v2<T: CoordsFloat>(val: Option<Vertex2<T>>) -> WritePayload {
+fn encode_v2<T: CoordsFloat>(val: Option<Vertex2<T>>) -> VertexWritePayload {
     if let Some(&v) = (&val as &dyn Any).downcast_ref::<Option<Vertex2<f64>>>() {
-        WritePayload::Vertex2F64(v)
+        VertexWritePayload::V2F64(v)
     } else if let Some(&v) = (&val as &dyn Any).downcast_ref::<Option<Vertex2<f32>>>() {
-        WritePayload::Vertex2F32(v)
+        VertexWritePayload::V2F32(v)
     } else {
-        WritePayload::VertexAny(Box::new(val))
+        VertexWritePayload::Any(Box::new(val))
     }
 }
 
 #[inline]
-fn decode_v2<T: CoordsFloat>(payload: &WritePayload) -> Option<Vertex2<T>> {
+fn decode_v2<T: CoordsFloat>(payload: &VertexWritePayload) -> Option<Vertex2<T>> {
     match payload {
-        WritePayload::Vertex2F64(v) => *(v as &dyn Any)
+        VertexWritePayload::V2F64(v) => *(v as &dyn Any)
             .downcast_ref::<Option<Vertex2<T>>>()
             .expect("mismatched f64 Vertex2 payload"),
-        WritePayload::Vertex2F32(v) => *(v as &dyn Any)
+        VertexWritePayload::V2F32(v) => *(v as &dyn Any)
             .downcast_ref::<Option<Vertex2<T>>>()
             .expect("mismatched f32 Vertex2 payload"),
-        WritePayload::VertexAny(boxed) => *boxed
+        VertexWritePayload::Any(boxed) => *boxed
             .downcast_ref::<Option<Vertex2<T>>>()
             .expect("mismatched generic Vertex2 payload"),
-        _ => unreachable!("mismatched WritePayload for Vertex2 slot"),
+        _ => unreachable!("mismatched VertexWritePayload for Vertex2 slot"),
     }
 }
 
 #[inline]
-fn take_v2<T: CoordsFloat>(payload: WritePayload) -> Option<Vertex2<T>> {
+fn take_v2<T: CoordsFloat>(payload: VertexWritePayload) -> Option<Vertex2<T>> {
     match payload {
-        WritePayload::Vertex2F64(v) => *(&v as &dyn Any)
+        VertexWritePayload::V2F64(v) => *(&v as &dyn Any)
             .downcast_ref::<Option<Vertex2<T>>>()
             .expect("mismatched f64 Vertex2 payload"),
-        WritePayload::Vertex2F32(v) => *(&v as &dyn Any)
+        VertexWritePayload::V2F32(v) => *(&v as &dyn Any)
             .downcast_ref::<Option<Vertex2<T>>>()
             .expect("mismatched f32 Vertex2 payload"),
-        WritePayload::VertexAny(boxed) => *boxed
+        VertexWritePayload::Any(boxed) => *boxed
             .downcast::<Option<Vertex2<T>>>()
             .expect("mismatched generic Vertex2 payload"),
-        _ => unreachable!("mismatched WritePayload for Vertex2 slot"),
+        _ => unreachable!("mismatched VertexWritePayload for Vertex2 slot"),
     }
 }
 
 #[inline]
-fn encode_v3<T: CoordsFloat>(val: Option<Vertex3<T>>) -> WritePayload {
+fn encode_v3<T: CoordsFloat>(val: Option<Vertex3<T>>) -> VertexWritePayload {
     if let Some(&v) = (&val as &dyn Any).downcast_ref::<Option<Vertex3<f64>>>() {
-        WritePayload::Vertex3F64(v)
+        VertexWritePayload::V3F64(v)
     } else if let Some(&v) = (&val as &dyn Any).downcast_ref::<Option<Vertex3<f32>>>() {
-        WritePayload::Vertex3F32(v)
+        VertexWritePayload::V3F32(v)
     } else {
-        WritePayload::VertexAny(Box::new(val))
+        VertexWritePayload::Any(Box::new(val))
     }
 }
 
 #[inline]
-fn decode_v3<T: CoordsFloat>(payload: &WritePayload) -> Option<Vertex3<T>> {
+fn decode_v3<T: CoordsFloat>(payload: &VertexWritePayload) -> Option<Vertex3<T>> {
     match payload {
-        WritePayload::Vertex3F64(v) => *(v as &dyn Any)
+        VertexWritePayload::V3F64(v) => *(v as &dyn Any)
             .downcast_ref::<Option<Vertex3<T>>>()
             .expect("mismatched f64 Vertex3 payload"),
-        WritePayload::Vertex3F32(v) => *(v as &dyn Any)
+        VertexWritePayload::V3F32(v) => *(v as &dyn Any)
             .downcast_ref::<Option<Vertex3<T>>>()
             .expect("mismatched f32 Vertex3 payload"),
-        WritePayload::VertexAny(boxed) => *boxed
+        VertexWritePayload::Any(boxed) => *boxed
             .downcast_ref::<Option<Vertex3<T>>>()
             .expect("mismatched generic Vertex3 payload"),
-        _ => unreachable!("mismatched WritePayload for Vertex3 slot"),
+        _ => unreachable!("mismatched VertexWritePayload for Vertex3 slot"),
     }
 }
 
 #[inline]
-fn take_v3<T: CoordsFloat>(payload: WritePayload) -> Option<Vertex3<T>> {
+fn take_v3<T: CoordsFloat>(payload: VertexWritePayload) -> Option<Vertex3<T>> {
     match payload {
-        WritePayload::Vertex3F64(v) => *(&v as &dyn Any)
+        VertexWritePayload::V3F64(v) => *(&v as &dyn Any)
             .downcast_ref::<Option<Vertex3<T>>>()
             .expect("mismatched f64 Vertex3 payload"),
-        WritePayload::Vertex3F32(v) => *(&v as &dyn Any)
+        VertexWritePayload::V3F32(v) => *(&v as &dyn Any)
             .downcast_ref::<Option<Vertex3<T>>>()
             .expect("mismatched f32 Vertex3 payload"),
-        WritePayload::VertexAny(boxed) => *boxed
+        VertexWritePayload::Any(boxed) => *boxed
             .downcast::<Option<Vertex3<T>>>()
             .expect("mismatched generic Vertex3 payload"),
-        _ => unreachable!("mismatched WritePayload for Vertex3 slot"),
+        _ => unreachable!("mismatched VertexWritePayload for Vertex3 slot"),
     }
 }
 
@@ -142,8 +145,9 @@ impl<T: CoordsFloat> VertexStorage2<T> {
         t: &mut Transaction,
         id: VertexIdType,
     ) -> StmClosureResult<Option<Vertex2<T>>> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self.0[id as usize];
-        t.read_map_slot(SlotKey::Vertex(id), || slot.load_consistent(), decode_v2)
+        t.read_vertex(id, || slot.load_consistent(), decode_v2)
     }
 
     pub fn write(
@@ -152,9 +156,10 @@ impl<T: CoordsFloat> VertexStorage2<T> {
         id: VertexIdType,
         val: Vertex2<T>,
     ) -> StmClosureResult<Option<Vertex2<T>>> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self.0[id as usize];
-        t.exchange_map_slot(
-            SlotKey::Vertex(id),
+        t.exchange_vertex(
+            id,
             encode_v2(Some(val)),
             || slot.load_consistent(),
             decode_v2,
@@ -168,9 +173,10 @@ impl<T: CoordsFloat> VertexStorage2<T> {
         t: &mut Transaction,
         id: VertexIdType,
     ) -> StmClosureResult<Option<Vertex2<T>>> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self.0[id as usize];
-        t.exchange_map_slot(
-            SlotKey::Vertex(id),
+        t.exchange_vertex(
+            id,
             encode_v2::<T>(None),
             || slot.load_consistent(),
             decode_v2,
@@ -200,8 +206,8 @@ impl<T: CoordsFloat> VertexStorage2<T> {
         match new_v {
             Ok(v) => {
                 let slot = &self.0[out as usize];
-                t.write_map_slot(
-                    SlotKey::Vertex(out),
+                t.write_vertex(
+                    out,
                     encode_v2(Some(v)),
                     |tx_id| slot.try_acquire(tx_id),
                     |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
@@ -228,15 +234,15 @@ impl<T: CoordsFloat> VertexStorage2<T> {
         match res {
             Ok((lhs_val, rhs_val)) => {
                 let lhs_slot = &self.0[lhs_out as usize];
-                t.write_map_slot(
-                    SlotKey::Vertex(lhs_out),
+                t.write_vertex(
+                    lhs_out,
                     encode_v2(Some(lhs_val)),
                     |tx_id| lhs_slot.try_acquire(tx_id),
                     |tx_id, prev_ts| lhs_slot.unlock_restore(tx_id, prev_ts),
                 )?;
                 let rhs_slot = &self.0[rhs_out as usize];
-                t.write_map_slot(
-                    SlotKey::Vertex(rhs_out),
+                t.write_vertex(
+                    rhs_out,
                     encode_v2(Some(rhs_val)),
                     |tx_id| rhs_slot.try_acquire(tx_id),
                     |tx_id, prev_ts| rhs_slot.unlock_restore(tx_id, prev_ts),
@@ -248,18 +254,50 @@ impl<T: CoordsFloat> VertexStorage2<T> {
     }
 
     #[inline]
-    pub(crate) fn load_meta(&self, id: VertexIdType) -> u64 {
-        self.0[id as usize].load_meta_acquire()
+    pub(crate) fn validate_reads(
+        &self,
+        reads: &FxHashMap<VertexIdType, u64>,
+        writes: &FxHashMap<VertexIdType, (VertexWritePayload, u64)>,
+    ) -> bool {
+        if reads.is_empty() {
+            return true;
+        }
+        let has_writes = !writes.is_empty();
+        for (&vid, &read_ts) in reads {
+            if has_writes && let Some((_, prev_ts)) = writes.get(&vid) {
+                if *prev_ts != read_ts {
+                    return false;
+                }
+            } else {
+                let meta = self.0[vid as usize].load_meta_acquire();
+                if is_locked(meta) || timestamp_of(meta) != read_ts {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     #[inline]
-    pub(crate) fn commit_slot(&self, id: VertexIdType, payload: WritePayload, commit_ts: u64) {
-        self.0[id as usize].commit_store(take_v2(payload), commit_ts);
+    pub(crate) fn commit_writes(
+        &self,
+        writes: &mut FxHashMap<VertexIdType, (VertexWritePayload, u64)>,
+        commit_ts: u64,
+    ) {
+        for (vid, (payload, _)) in writes.drain() {
+            self.0[vid as usize].commit_store(take_v2(payload), commit_ts);
+        }
     }
 
     #[inline]
-    pub(crate) fn unlock_slot(&self, id: VertexIdType, tx_id: u64, prev_ts: u64) {
-        self.0[id as usize].unlock_restore(tx_id, prev_ts);
+    pub(crate) fn unlock_writes(
+        &self,
+        writes: &mut FxHashMap<VertexIdType, (VertexWritePayload, u64)>,
+        tx_id: u64,
+    ) {
+        for (vid, (_, prev_ts)) in writes.drain() {
+            self.0[vid as usize].unlock_restore(tx_id, prev_ts);
+        }
     }
 }
 
@@ -306,8 +344,9 @@ impl<T: CoordsFloat> VertexStorage3<T> {
         t: &mut Transaction,
         id: VertexIdType,
     ) -> StmClosureResult<Option<Vertex3<T>>> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self.0[id as usize];
-        t.read_map_slot(SlotKey::Vertex(id), || slot.load_consistent(), decode_v3)
+        t.read_vertex(id, || slot.load_consistent(), decode_v3)
     }
 
     pub fn write(
@@ -316,9 +355,10 @@ impl<T: CoordsFloat> VertexStorage3<T> {
         id: VertexIdType,
         val: Vertex3<T>,
     ) -> StmClosureResult<Option<Vertex3<T>>> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self.0[id as usize];
-        t.exchange_map_slot(
-            SlotKey::Vertex(id),
+        t.exchange_vertex(
+            id,
             encode_v3(Some(val)),
             || slot.load_consistent(),
             decode_v3,
@@ -332,9 +372,10 @@ impl<T: CoordsFloat> VertexStorage3<T> {
         t: &mut Transaction,
         id: VertexIdType,
     ) -> StmClosureResult<Option<Vertex3<T>>> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self.0[id as usize];
-        t.exchange_map_slot(
-            SlotKey::Vertex(id),
+        t.exchange_vertex(
+            id,
             encode_v3::<T>(None),
             || slot.load_consistent(),
             decode_v3,
@@ -364,8 +405,8 @@ impl<T: CoordsFloat> VertexStorage3<T> {
         match new_v {
             Ok(v) => {
                 let slot = &self.0[out as usize];
-                t.write_map_slot(
-                    SlotKey::Vertex(out),
+                t.write_vertex(
+                    out,
                     encode_v3(Some(v)),
                     |tx_id| slot.try_acquire(tx_id),
                     |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
@@ -392,15 +433,15 @@ impl<T: CoordsFloat> VertexStorage3<T> {
         match res {
             Ok((lhs_val, rhs_val)) => {
                 let lhs_slot = &self.0[lhs_out as usize];
-                t.write_map_slot(
-                    SlotKey::Vertex(lhs_out),
+                t.write_vertex(
+                    lhs_out,
                     encode_v3(Some(lhs_val)),
                     |tx_id| lhs_slot.try_acquire(tx_id),
                     |tx_id, prev_ts| lhs_slot.unlock_restore(tx_id, prev_ts),
                 )?;
                 let rhs_slot = &self.0[rhs_out as usize];
-                t.write_map_slot(
-                    SlotKey::Vertex(rhs_out),
+                t.write_vertex(
+                    rhs_out,
                     encode_v3(Some(rhs_val)),
                     |tx_id| rhs_slot.try_acquire(tx_id),
                     |tx_id, prev_ts| rhs_slot.unlock_restore(tx_id, prev_ts),
@@ -412,17 +453,49 @@ impl<T: CoordsFloat> VertexStorage3<T> {
     }
 
     #[inline]
-    pub(crate) fn load_meta(&self, id: VertexIdType) -> u64 {
-        self.0[id as usize].load_meta_acquire()
+    pub(crate) fn validate_reads(
+        &self,
+        reads: &FxHashMap<VertexIdType, u64>,
+        writes: &FxHashMap<VertexIdType, (VertexWritePayload, u64)>,
+    ) -> bool {
+        if reads.is_empty() {
+            return true;
+        }
+        let has_writes = !writes.is_empty();
+        for (&vid, &read_ts) in reads {
+            if has_writes && let Some((_, prev_ts)) = writes.get(&vid) {
+                if *prev_ts != read_ts {
+                    return false;
+                }
+            } else {
+                let meta = self.0[vid as usize].load_meta_acquire();
+                if is_locked(meta) || timestamp_of(meta) != read_ts {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     #[inline]
-    pub(crate) fn commit_slot(&self, id: VertexIdType, payload: WritePayload, commit_ts: u64) {
-        self.0[id as usize].commit_store(take_v3(payload), commit_ts);
+    pub(crate) fn commit_writes(
+        &self,
+        writes: &mut FxHashMap<VertexIdType, (VertexWritePayload, u64)>,
+        commit_ts: u64,
+    ) {
+        for (vid, (payload, _)) in writes.drain() {
+            self.0[vid as usize].commit_store(take_v3(payload), commit_ts);
+        }
     }
 
     #[inline]
-    pub(crate) fn unlock_slot(&self, id: VertexIdType, tx_id: u64, prev_ts: u64) {
-        self.0[id as usize].unlock_restore(tx_id, prev_ts);
+    pub(crate) fn unlock_writes(
+        &self,
+        writes: &mut FxHashMap<VertexIdType, (VertexWritePayload, u64)>,
+        tx_id: u64,
+    ) {
+        for (vid, (_, prev_ts)) in writes.drain() {
+            self.0[vid as usize].unlock_restore(tx_id, prev_ts);
+        }
     }
 }

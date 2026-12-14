@@ -11,7 +11,6 @@ use super::Transaction;
 use super::meta::{is_locked, make_unlocked, timestamp_of, try_acquire_meta, unlock_restore_meta};
 use super::primitives::{TransactionalVar, sealed};
 use super::result::StmClosureResult;
-use super::transaction::{SlotKey, StandaloneRef, WritePayload};
 
 /// Shared type-erased value stored in standalone generic [`TVar`] instances.
 pub(crate) type ArcAny = Arc<dyn Any + Send + Sync>;
@@ -242,44 +241,25 @@ where
     type RawValue = T;
 
     #[inline]
-    fn slot_key(&self) -> SlotKey {
-        SlotKey::StandaloneGeneric(self.control_block.address())
+    fn tx_read(&self, tx: &mut Transaction) -> StmClosureResult<Self::RawValue> {
+        tx.read_generic(&self.control_block)
+            .map(|arc| Self::downcast_clone(&arc))
     }
 
     #[inline]
-    fn standalone_ref(&self) -> StandaloneRef {
-        StandaloneRef::Generic(Arc::clone(&self.control_block))
+    fn tx_write(&self, tx: &mut Transaction, value: Self::RawValue) -> StmClosureResult<()> {
+        tx.write_generic(&self.control_block, Arc::new(value))
     }
 
     #[inline]
-    fn load_consistent(&self) -> Option<(Self::RawValue, u64)> {
-        self.control_block
-            .load_consistent()
-            .map(|(arc, ts)| (Self::downcast_clone(&arc), ts))
-    }
-
-    #[inline]
-    fn try_acquire(&self, tx_id: u64) -> Option<u64> {
-        self.control_block.try_acquire(tx_id)
-    }
-
-    #[inline]
-    fn unlock_restore(&self, tx_id: u64, prev_ts: u64) {
-        self.control_block.unlock_restore(tx_id, prev_ts);
-    }
-
-    #[inline]
-    fn encode_write(val: Self::RawValue) -> WritePayload {
-        WritePayload::StandaloneGeneric(Arc::new(val))
-    }
-
-    #[inline]
-    #[allow(clippy::match_wildcard_for_single_variants)]
-    fn decode_write(payload: &WritePayload) -> Self::RawValue {
-        match payload {
-            WritePayload::StandaloneGeneric(arc) => Self::downcast_clone(arc),
-            _ => unreachable!("mismatched WritePayload for TVar<T>"),
-        }
+    fn tx_exchange(
+        &self,
+        tx: &mut Transaction,
+        value: Self::RawValue,
+    ) -> StmClosureResult<Self::RawValue> {
+        let old = self.tx_read(tx)?;
+        self.tx_write(tx, value)?;
+        Ok(old)
     }
 }
 

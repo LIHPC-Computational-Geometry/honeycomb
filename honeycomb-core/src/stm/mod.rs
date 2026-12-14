@@ -14,11 +14,11 @@
 //!   `&mut Transaction` into inner helpers.
 //! - Do not mix external locks with transactions.
 
-mod meta;
+pub(crate) mod meta;
 mod primitives;
 mod result;
 pub(crate) mod slots;
-mod transaction;
+pub(crate) mod transaction;
 mod tvar;
 
 #[cfg(test)]
@@ -31,7 +31,9 @@ pub use primitives::{
 pub use result::{
     StmClosureResult, StmError, TransactionClosureResult, TransactionError, TransactionResult,
 };
-pub use transaction::{SlotKey, Transaction, TransactionControl, WritePayload};
+#[doc(hidden)]
+pub use transaction::{AttrTypeLog, AttrWriteLog, MapLogs, TypedAttrWriteLog, VertexWritePayload};
+pub use transaction::{Transaction, TransactionControl};
 pub use tvar::TVar;
 
 #[cfg(feature = "profiling")]
@@ -43,52 +45,65 @@ pub use transaction::TransactionTallies;
 /// [`CMap3`][crate::cmap::CMap3]), attribute storages, and `()` for standalone
 /// transactional variables not associated with a map.
 pub trait SserpTarget {
-    /// Load the current SSER+ metadata word for a target-owned slot.
+    /// Validate all map-owned read sets against current slot metadata in one batched call.
     #[doc(hidden)]
-    fn load_meta(&self, _key: &SlotKey) -> u64 {
-        unreachable!("SserpTarget::load_meta called on unsupported slot")
+    fn validate_reads(&self, _logs: &MapLogs) -> bool {
+        true
     }
 
-    /// Commit a buffered write payload to a target-owned slot and release its lock with `commit_ts`.
+    /// Commit all buffered map-owned writes and release their locks with `commit_ts`.
     #[doc(hidden)]
-    fn commit_slot(&self, _key: &SlotKey, _payload: WritePayload, _commit_ts: u64) {
-        unreachable!("SserpTarget::commit_slot called on unsupported slot")
-    }
+    fn commit_writes(&self, _logs: &mut MapLogs, _commit_ts: u64) {}
 
-    /// Release the write lock on a target-owned slot, restoring `prev_ts` on rollback.
+    /// Release all write locks held on map-owned slots, restoring their previous timestamps.
     #[doc(hidden)]
-    fn unlock_slot(&self, _key: &SlotKey, _tx_id: u64, _prev_ts: u64) {
-        unreachable!("SserpTarget::unlock_slot called on unsupported slot")
+    fn unlock_writes(&self, _logs: &mut MapLogs, _tx_id: u64) {}
+
+    /// Debug-only ownership check guarding against cross-map transaction misuse.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    fn owns_component(&self, _addr: usize) -> bool {
+        false
     }
 }
 
 impl SserpTarget for () {}
 
 impl<M: SserpTarget> SserpTarget for &M {
-    fn load_meta(&self, key: &SlotKey) -> u64 {
-        (**self).load_meta(key)
+    fn validate_reads(&self, logs: &MapLogs) -> bool {
+        (**self).validate_reads(logs)
     }
 
-    fn commit_slot(&self, key: &SlotKey, payload: WritePayload, commit_ts: u64) {
-        (**self).commit_slot(key, payload, commit_ts);
+    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: u64) {
+        (**self).commit_writes(logs, commit_ts);
     }
 
-    fn unlock_slot(&self, key: &SlotKey, tx_id: u64, prev_ts: u64) {
-        (**self).unlock_slot(key, tx_id, prev_ts);
+    fn unlock_writes(&self, logs: &mut MapLogs, tx_id: u64) {
+        (**self).unlock_writes(logs, tx_id);
+    }
+
+    #[cfg(debug_assertions)]
+    fn owns_component(&self, addr: usize) -> bool {
+        (**self).owns_component(addr)
     }
 }
 
 impl<M: SserpTarget> SserpTarget for &mut M {
-    fn load_meta(&self, key: &SlotKey) -> u64 {
-        (**self).load_meta(key)
+    fn validate_reads(&self, logs: &MapLogs) -> bool {
+        (**self).validate_reads(logs)
     }
 
-    fn commit_slot(&self, key: &SlotKey, payload: WritePayload, commit_ts: u64) {
-        (**self).commit_slot(key, payload, commit_ts);
+    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: u64) {
+        (**self).commit_writes(logs, commit_ts);
     }
 
-    fn unlock_slot(&self, key: &SlotKey, tx_id: u64, prev_ts: u64) {
-        (**self).unlock_slot(key, tx_id, prev_ts);
+    fn unlock_writes(&self, logs: &mut MapLogs, tx_id: u64) {
+        (**self).unlock_writes(logs, tx_id);
+    }
+
+    #[cfg(debug_assertions)]
+    fn owns_component(&self, addr: usize) -> bool {
+        (**self).owns_component(addr)
     }
 }
 

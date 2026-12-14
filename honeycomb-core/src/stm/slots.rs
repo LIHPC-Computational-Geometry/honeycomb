@@ -2,7 +2,7 @@
 //!
 //! Unlike standalone transactional variables (which wrap a heap-allocated `Arc` control block),
 //! these slots live inline inside map vectors (`UnusedDarts`, `BetaFunctions`, etc.) and are
-//! addressed directly by their `u32` slot index via [`SlotKey`][super::SlotKey].
+//! logged in compact typed sub-logs on [`Transaction`][super::Transaction].
 
 use std::cell::UnsafeCell;
 use std::fmt::{self, Debug};

@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::Transaction;
 use super::meta::{is_locked, make_unlocked, timestamp_of, try_acquire_meta, unlock_restore_meta};
 use super::result::StmClosureResult;
-use super::transaction::{SlotKey, StandaloneRef, WritePayload};
 
 /// Lockless storage and SSER+ metadata for a standalone primitive transactional variable.
 #[doc(hidden)]
@@ -91,18 +90,18 @@ impl PrimControlBlock {
 }
 
 pub(crate) mod sealed {
-    use super::{SlotKey, StandaloneRef, WritePayload};
+    use super::{StmClosureResult, Transaction};
 
     pub trait Sealed {
         type RawValue;
 
-        fn slot_key(&self) -> SlotKey;
-        fn standalone_ref(&self) -> StandaloneRef;
-        fn load_consistent(&self) -> Option<(Self::RawValue, u64)>;
-        fn try_acquire(&self, tx_id: u64) -> Option<u64>;
-        fn unlock_restore(&self, tx_id: u64, prev_ts: u64);
-        fn encode_write(val: Self::RawValue) -> WritePayload;
-        fn decode_write(payload: &WritePayload) -> Self::RawValue;
+        fn tx_read(&self, tx: &mut Transaction) -> StmClosureResult<Self::RawValue>;
+        fn tx_write(&self, tx: &mut Transaction, value: Self::RawValue) -> StmClosureResult<()>;
+        fn tx_exchange(
+            &self,
+            tx: &mut Transaction,
+            value: Self::RawValue,
+        ) -> StmClosureResult<Self::RawValue>;
     }
 }
 
@@ -233,44 +232,28 @@ macro_rules! define_primitive_tvar {
             type RawValue = $ty;
 
             #[inline]
-            fn slot_key(&self) -> SlotKey {
-                SlotKey::StandalonePrim(self.control_block.address())
+            fn tx_read(&self, tx: &mut Transaction) -> StmClosureResult<Self::RawValue> {
+                tx.read_prim(&self.control_block).map(Self::decode_raw)
             }
 
             #[inline]
-            fn standalone_ref(&self) -> StandaloneRef {
-                StandaloneRef::Prim(Arc::clone(&self.control_block))
+            fn tx_write(
+                &self,
+                tx: &mut Transaction,
+                value: Self::RawValue,
+            ) -> StmClosureResult<()> {
+                tx.write_prim(&self.control_block, Self::encode_raw(value))
             }
 
             #[inline]
-            fn load_consistent(&self) -> Option<(Self::RawValue, u64)> {
-                self.control_block
-                    .load_consistent()
-                    .map(|(raw, ts)| (Self::decode_raw(raw), ts))
-            }
-
-            #[inline]
-            fn try_acquire(&self, tx_id: u64) -> Option<u64> {
-                self.control_block.try_acquire(tx_id)
-            }
-
-            #[inline]
-            fn unlock_restore(&self, tx_id: u64, prev_ts: u64) {
-                self.control_block.unlock_restore(tx_id, prev_ts);
-            }
-
-            #[inline]
-            fn encode_write(val: Self::RawValue) -> WritePayload {
-                WritePayload::StandalonePrim(Self::encode_raw(val))
-            }
-
-            #[inline]
-            #[allow(clippy::match_wildcard_for_single_variants)]
-            fn decode_write(payload: &WritePayload) -> Self::RawValue {
-                match *payload {
-                    WritePayload::StandalonePrim(raw) => Self::decode_raw(raw),
-                    _ => unreachable!("mismatched WritePayload for primitive variable"),
-                }
+            fn tx_exchange(
+                &self,
+                tx: &mut Transaction,
+                value: Self::RawValue,
+            ) -> StmClosureResult<Self::RawValue> {
+                let old = self.tx_read(tx)?;
+                self.tx_write(tx, value)?;
+                Ok(old)
             }
         }
 
@@ -531,44 +514,24 @@ impl<T> sealed::Sealed for TPtr<T> {
     type RawValue = *mut T;
 
     #[inline]
-    fn slot_key(&self) -> SlotKey {
-        SlotKey::StandalonePrim(self.control_block.address())
+    fn tx_read(&self, tx: &mut Transaction) -> StmClosureResult<Self::RawValue> {
+        tx.read_prim(&self.control_block).map(Self::decode_raw)
     }
 
     #[inline]
-    fn standalone_ref(&self) -> StandaloneRef {
-        StandaloneRef::Prim(Arc::clone(&self.control_block))
+    fn tx_write(&self, tx: &mut Transaction, value: Self::RawValue) -> StmClosureResult<()> {
+        tx.write_prim(&self.control_block, Self::encode_raw(value))
     }
 
     #[inline]
-    fn load_consistent(&self) -> Option<(Self::RawValue, u64)> {
-        self.control_block
-            .load_consistent()
-            .map(|(raw, ts)| (Self::decode_raw(raw), ts))
-    }
-
-    #[inline]
-    fn try_acquire(&self, tx_id: u64) -> Option<u64> {
-        self.control_block.try_acquire(tx_id)
-    }
-
-    #[inline]
-    fn unlock_restore(&self, tx_id: u64, prev_ts: u64) {
-        self.control_block.unlock_restore(tx_id, prev_ts);
-    }
-
-    #[inline]
-    fn encode_write(val: Self::RawValue) -> WritePayload {
-        WritePayload::StandalonePrim(Self::encode_raw(val))
-    }
-
-    #[inline]
-    #[allow(clippy::match_wildcard_for_single_variants)]
-    fn decode_write(payload: &WritePayload) -> Self::RawValue {
-        match *payload {
-            WritePayload::StandalonePrim(raw) => Self::decode_raw(raw),
-            _ => unreachable!("mismatched WritePayload for TPtr"),
-        }
+    fn tx_exchange(
+        &self,
+        tx: &mut Transaction,
+        value: Self::RawValue,
+    ) -> StmClosureResult<Self::RawValue> {
+        let old = self.tx_read(tx)?;
+        self.tx_write(tx, value)?;
+        Ok(old)
     }
 }
 

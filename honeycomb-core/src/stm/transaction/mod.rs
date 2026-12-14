@@ -174,110 +174,182 @@ fn contention_backoff(failures: u32, tx_id: u64) {
     }
 }
 
-/// Identifies any transactional slot accessed within a [`Transaction`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SlotKey {
-    /// Beta function image slot: `(beta_idx, dart_id)`.
-    Beta {
-        /// Beta function index (`0..N`).
-        beta: u8,
-        /// Dart identifier.
-        dart: DartIdType,
-    },
-    /// Unused dart flag slot.
-    Unused(DartIdType),
-    /// Built-in 2D or 3D vertex slot.
-    Vertex(VertexIdType),
-    /// Generic attribute slot identified by orbit bucket, attribute `TypeId`, and cell index.
-    Attribute {
-        /// Orbit bucket index (`0`=Vertex, `1`=Edge, `2`=Face, `3`=Volume, `4`=Custom).
-        bucket: u8,
-        /// Attribute concrete [`TypeId`].
-        type_id: TypeId,
-        /// Cell slot identifier.
-        id: u32,
-    },
-    /// Standalone lockless primitive control block (keyed by address).
-    StandalonePrim(usize),
-    /// Standalone generic `TVar<T>` control block (keyed by address).
-    StandaloneGeneric(usize),
+// -- Typed SSER+ sub-logs
+
+/// Pack `(beta_idx, dart_id)` into a compact `u64` map key.
+#[inline]
+pub(crate) const fn pack_beta_key(beta: u8, dart: DartIdType) -> u64 {
+    ((beta as u64) << 32) | (dart as u64)
 }
 
-/// Owned write payload buffered in a [`Transaction`]'s write set.
-pub enum WritePayload {
-    /// Buffered beta function image (`DartIdType`).
-    Beta(DartIdType),
-    /// Buffered unused dart flag.
-    Unused(bool),
-    /// Buffered 2D `f32` vertex (inline, zero heap allocation).
-    Vertex2F32(Option<Vertex2<f32>>),
-    /// Buffered 2D `f64` vertex (inline, zero heap allocation).
-    Vertex2F64(Option<Vertex2<f64>>),
-    /// Buffered 3D `f32` vertex (inline, zero heap allocation).
-    Vertex3F32(Option<Vertex3<f32>>),
-    /// Buffered 3D `f64` vertex (inline, zero heap allocation).
-    Vertex3F64(Option<Vertex3<f64>>),
-    /// Fallback boxed vertex payload for non-`f32`/`f64` `CoordsFloat` implementations.
-    VertexAny(Box<dyn Any + Send + Sync>),
-    /// Buffered generic attribute value (`Box<Option<A>>`), downcast on commit by
-    /// `UnknownAttributeStorage::commit_slot`.
-    Attribute(Box<dyn Any + Send + Sync>),
-    /// Raw 64-bit primitive payload for a standalone primitive variable.
-    StandalonePrim(u64),
-    /// Shared type-erased payload for a standalone generic `TVar<T>`.
-    StandaloneGeneric(ArcAny),
+/// Unpack a packed beta key into `(beta_idx, dart_id)`.
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn unpack_beta_key(key: u64) -> (u8, DartIdType) {
+    ((key >> 32) as u8, key as DartIdType)
 }
 
+/// Owned vertex write payload isolated to the vertex write sub-log so beta and unused
+/// sub-logs never pay for vertex payload size.
 #[doc(hidden)]
-pub enum StandaloneRef {
-    Prim(Arc<PrimControlBlock>),
-    Generic(Arc<GenericControlBlock>),
+pub enum VertexWritePayload {
+    /// Buffered 2D `f32` vertex (inline, zero heap allocation).
+    V2F32(Option<Vertex2<f32>>),
+    /// Buffered 2D `f64` vertex (inline, zero heap allocation).
+    V2F64(Option<Vertex2<f64>>),
+    /// Buffered 3D `f32` vertex (inline, zero heap allocation).
+    V3F32(Option<Vertex3<f32>>),
+    /// Buffered 3D `f64` vertex (inline, zero heap allocation).
+    V3F64(Option<Vertex3<f64>>),
+    /// Fallback boxed vertex payload for non-`f32`/`f64` `CoordsFloat` implementations.
+    Any(Box<dyn Any + Send + Sync>),
 }
 
-impl StandaloneRef {
+/// Type-erased handle to a concrete per-attribute write map ([`TypedAttrWriteLog<A>`]).
+///
+/// Allocated at most once per distinct attribute [`TypeId`] touched by a transaction,
+/// eliminating per-write `Box<dyn Any>` allocations and per-slot downcasts.
+#[doc(hidden)]
+pub trait AttrWriteLog {
+    /// Returns `true` if no writes are buffered for this attribute type.
+    fn is_empty(&self) -> bool;
+
+    /// Shrinks the underlying map if it grew past an outlier threshold.
+    fn shrink_if_oversized(&mut self);
+
+    /// Downcast helper for read-only access.
+    fn as_any(&self) -> &dyn Any;
+
+    /// Downcast helper for mutable access.
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+/// Concrete unboxed write log for a single generic attribute type `A`.
+#[doc(hidden)]
+pub struct TypedAttrWriteLog<A: Copy + Send + Sync + 'static> {
+    /// Buffered writes keyed by cell slot index: `slot_id -> (new_value, prev_timestamp)`.
+    pub(crate) entries: FxHashMap<u32, (Option<A>, u64)>,
+}
+
+impl<A: Copy + Send + Sync + 'static> Default for TypedAttrWriteLog<A> {
+    fn default() -> Self {
+        Self {
+            entries: FxHashMap::default(),
+        }
+    }
+}
+
+impl<A: Copy + Send + Sync + 'static> AttrWriteLog for TypedAttrWriteLog<A> {
     #[inline]
-    fn load_meta_acquire(&self) -> u64 {
-        match self {
-            Self::Prim(ctrl) => ctrl.load_meta_acquire(),
-            Self::Generic(ctrl) => ctrl.load_meta_acquire(),
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[inline]
+    fn shrink_if_oversized(&mut self) {
+        if self.entries.capacity() > 4096 {
+            self.entries.shrink_to(256);
         }
     }
 
     #[inline]
-    fn unlock_restore(&self, tx_id: u64, prev_ts: u64) {
-        match self {
-            Self::Prim(ctrl) => ctrl.unlock_restore(tx_id, prev_ts),
-            Self::Generic(ctrl) => ctrl.unlock_restore(tx_id, prev_ts),
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    #[inline]
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// Per-attribute-type SSER+ register holding concrete `u32`-keyed reads and an unboxed
+/// per-type write map.
+#[doc(hidden)]
+pub struct AttrTypeLog {
+    /// Orbit bucket index (`0`=Vertex, `1`=Edge, `2`=Face, `3`=Volume, `4`=Custom).
+    pub(crate) bucket: u8,
+    /// Read timestamps keyed directly by cell slot `u32`.
+    pub(crate) reads: FxHashMap<u32, u64>,
+    /// Unboxed concrete [`TypedAttrWriteLog<A>`] allocated once per attribute type.
+    pub(crate) writes: Box<dyn AttrWriteLog>,
+}
+
+impl AttrTypeLog {
+    fn new<A: Copy + Send + Sync + 'static>(bucket: u8) -> Self {
+        Self {
+            bucket,
+            reads: FxHashMap::default(),
+            writes: Box::new(TypedAttrWriteLog::<A>::default()),
         }
     }
 
     #[inline]
-    fn commit_store(&self, payload: WritePayload, commit_ts: u64) {
-        match (self, payload) {
-            (Self::Prim(ctrl), WritePayload::StandalonePrim(raw)) => {
-                ctrl.commit_store(raw, commit_ts);
-            }
-            (Self::Generic(ctrl), WritePayload::StandaloneGeneric(val)) => {
-                ctrl.commit_store(val, commit_ts);
-            }
-            _ => unreachable!("mismatched StandaloneRef and WritePayload"),
-        }
+    pub(crate) fn typed_writes<A: Copy + Send + Sync + 'static>(&self) -> &TypedAttrWriteLog<A> {
+        self.writes
+            .as_any()
+            .downcast_ref::<TypedAttrWriteLog<A>>()
+            .expect("E: mismatched attribute write log type")
+    }
+
+    #[inline]
+    pub(crate) fn typed_writes_mut<A: Copy + Send + Sync + 'static>(
+        &mut self,
+    ) -> &mut TypedAttrWriteLog<A> {
+        self.writes
+            .as_any_mut()
+            .downcast_mut::<TypedAttrWriteLog<A>>()
+            .expect("E: mismatched attribute write log type")
     }
 }
 
-struct ReadEntry {
-    timestamp: u64,
-    standalone: Option<StandaloneRef>,
+/// Compact typed SSER+ registers for combinatorial map components.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct MapLogs {
+    /// Beta read timestamps keyed by packed `(beta, dart)`.
+    pub(crate) beta_reads: FxHashMap<u64, u64>,
+    /// Beta buffered writes: `packed(beta, dart) -> (new_dart, prev_ts)`.
+    pub(crate) beta_writes: FxHashMap<u64, (DartIdType, u64)>,
+    /// Unused-dart read timestamps keyed by `dart_id`.
+    pub(crate) unused_reads: FxHashMap<DartIdType, u64>,
+    /// Unused-dart buffered writes: `dart_id -> (new_flag, prev_ts)`.
+    pub(crate) unused_writes: FxHashMap<DartIdType, (bool, u64)>,
+    /// Vertex read timestamps keyed by `vertex_id`.
+    pub(crate) vertex_reads: FxHashMap<VertexIdType, u64>,
+    /// Vertex buffered writes: `vertex_id -> (payload, prev_ts)`.
+    pub(crate) vertex_writes: FxHashMap<VertexIdType, (VertexWritePayload, u64)>,
+    /// Per-attribute-type logs keyed by attribute [`TypeId`].
+    pub(crate) attrs: FxHashMap<TypeId, AttrTypeLog>,
 }
 
-struct WriteEntry {
-    payload: WritePayload,
-    prev_timestamp: u64,
-    standalone: Option<StandaloneRef>,
-}
+impl MapLogs {
+    #[inline]
+    pub(crate) fn has_reads(&self) -> bool {
+        !self.beta_reads.is_empty()
+            || !self.unused_reads.is_empty()
+            || !self.vertex_reads.is_empty()
+            || self.attrs.values().any(|log| !log.reads.is_empty())
+    }
 
-type ReadSet = FxHashMap<SlotKey, ReadEntry>;
-type WriteSet = FxHashMap<SlotKey, WriteEntry>;
+    #[inline]
+    pub(crate) fn has_writes(&self) -> bool {
+        !self.beta_writes.is_empty()
+            || !self.unused_writes.is_empty()
+            || !self.vertex_writes.is_empty()
+            || self.attrs.values().any(|log| !log.writes.is_empty())
+    }
+
+    #[inline]
+    pub(crate) fn clear_reads(&mut self) {
+        self.beta_reads.clear();
+        self.unused_reads.clear();
+        self.vertex_reads.clear();
+        for log in self.attrs.values_mut() {
+            log.reads.clear();
+        }
+    }
+}
 
 // -- Transaction
 
@@ -292,8 +364,11 @@ pub struct Transaction {
     /// Non-owning pointer to the active [`SserpTarget`], valid strictly for the duration
     /// of the enclosing `Transaction::with*` call (including `Drop`).
     target: *const dyn SserpTarget,
-    reads: ReadSet,
-    writes: WriteSet,
+    map_logs: MapLogs,
+    prim_reads: FxHashMap<usize, (u64, Arc<PrimControlBlock>)>,
+    prim_writes: FxHashMap<usize, (u64, u64, Arc<PrimControlBlock>)>,
+    generic_reads: FxHashMap<usize, (u64, Arc<GenericControlBlock>)>,
+    generic_writes: FxHashMap<usize, (ArcAny, u64, Arc<GenericControlBlock>)>,
     #[cfg(feature = "profiling")]
     tallies: RawTallies,
 }
@@ -320,8 +395,11 @@ impl Transaction {
             id,
             clock: 0,
             target: target_ptr,
-            reads: ReadSet::default(),
-            writes: WriteSet::default(),
+            map_logs: MapLogs::default(),
+            prim_reads: FxHashMap::default(),
+            prim_writes: FxHashMap::default(),
+            generic_reads: FxHashMap::default(),
+            generic_writes: FxHashMap::default(),
             #[cfg(feature = "profiling")]
             tallies: RawTallies::default(),
         }
@@ -332,6 +410,16 @@ impl Transaction {
         // SAFETY: `self.target` originates from `&dyn SserpTarget` in `Transaction::new` and
         // `Transaction` is never returned or moved out of the enclosing `Transaction::with*` frame.
         unsafe { &*self.target }
+    }
+
+    #[inline]
+    #[allow(unused_variables)]
+    pub(crate) fn debug_assert_owns(&self, addr: usize) {
+        #[cfg(debug_assertions)]
+        debug_assert!(
+            self.target().owns_component(addr),
+            "STM: attempted to access a map/storage slot belonging to a different SserpTarget"
+        );
     }
 }
 
@@ -529,94 +617,13 @@ impl Transaction {
     /// Read a standalone transactional variable (`TBool`..`TPtr<T>` or `TVar<T>`).
     #[allow(clippy::missing_errors_doc)]
     pub fn read<V: TransactionalVar>(&mut self, var: &V) -> StmClosureResult<V::Value> {
-        #[cfg(feature = "profiling")]
-        {
-            self.tallies.n_read += 1;
-        }
-
-        let key = var.slot_key();
-        if let Some(write) = self.writes.get(&key) {
-            #[cfg(feature = "profiling")]
-            {
-                self.tallies.n_read_after_write += 1;
-            }
-            return Ok(V::decode_write(&write.payload));
-        }
-
-        let Some((value, timestamp)) = var.load_consistent() else {
-            return Err(StmError::Failure);
-        };
-
-        if let Some(read) = self.reads.get(&key) {
-            #[cfg(feature = "profiling")]
-            {
-                self.tallies.n_redundant_read += 1;
-            }
-            if read.timestamp != timestamp {
-                return Err(StmError::Failure);
-            }
-        }
-
-        if timestamp > self.clock && !self.extend(timestamp) {
-            return Err(StmError::Failure);
-        }
-
-        if let Some(read) = self.reads.get_mut(&key) {
-            read.timestamp = timestamp;
-        } else {
-            self.reads.insert(
-                key,
-                ReadEntry {
-                    timestamp,
-                    standalone: Some(var.standalone_ref()),
-                },
-            );
-        }
-
-        Ok(value)
+        var.tx_read(self)
     }
 
     /// Buffer a write to a standalone transactional variable.
     #[allow(clippy::missing_errors_doc)]
     pub fn write<V: TransactionalVar>(&mut self, var: &V, value: V::Value) -> StmClosureResult<()> {
-        #[cfg(feature = "profiling")]
-        {
-            self.tallies.n_write += 1;
-        }
-
-        let payload = V::encode_write(value);
-        let key = var.slot_key();
-
-        if let Some(write) = self.writes.get_mut(&key) {
-            write.payload = payload;
-            return Ok(());
-        }
-
-        let Some(prev_timestamp) = var.try_acquire(self.id) else {
-            return Err(StmError::Failure);
-        };
-
-        if let Some(read) = self.reads.get(&key)
-            && read.timestamp != prev_timestamp
-        {
-            var.unlock_restore(self.id, prev_timestamp);
-            return Err(StmError::Failure);
-        }
-
-        if prev_timestamp > self.clock && !self.extend(prev_timestamp) {
-            var.unlock_restore(self.id, prev_timestamp);
-            return Err(StmError::Failure);
-        }
-
-        self.writes.insert(
-            key,
-            WriteEntry {
-                payload,
-                prev_timestamp,
-                standalone: Some(var.standalone_ref()),
-            },
-        );
-        Ok(())
+        var.tx_write(self, value)
     }
 
     /// Modify a standalone transactional variable in place.
@@ -636,72 +643,216 @@ impl Transaction {
         var: &V,
         value: V::Value,
     ) -> StmClosureResult<V::Value> {
-        let old = self.read(var)?;
-        self.write(var, value)?;
-        Ok(old)
+        var.tx_exchange(self, value)
     }
-}
 
-/// Map-component SSER+ helpers (crate-internal)
-impl Transaction {
-    /// Read a map-owned slot identified by `key` using the SSER+ protocol.
-    pub(crate) fn read_map_slot<T>(
-        &mut self,
-        key: SlotKey,
-        load_consistent: impl FnOnce() -> Option<(T, u64)>,
-        decode: impl FnOnce(&WritePayload) -> T,
-    ) -> StmClosureResult<T> {
+    pub(crate) fn read_prim(&mut self, ctrl: &Arc<PrimControlBlock>) -> StmClosureResult<u64> {
         #[cfg(feature = "profiling")]
         {
             self.tallies.n_read += 1;
         }
 
-        if let Some(write) = self.writes.get(&key) {
+        let key = ctrl.address();
+        if let Some(&(val, _, _)) = self.prim_writes.get(&key) {
             #[cfg(feature = "profiling")]
             {
                 self.tallies.n_read_after_write += 1;
             }
-            return Ok(decode(&write.payload));
+            return Ok(val);
         }
 
-        let Some((value, timestamp)) = load_consistent() else {
+        let Some((value, timestamp)) = ctrl.load_consistent() else {
             return Err(StmError::Failure);
         };
 
-        if let Some(read) = self.reads.get(&key) {
+        if let Some(&(read_ts, _)) = self.prim_reads.get(&key) {
             #[cfg(feature = "profiling")]
             {
                 self.tallies.n_redundant_read += 1;
             }
-            if read.timestamp != timestamp {
+            if read_ts != timestamp {
                 return Err(StmError::Failure);
             }
+            return Ok(value);
         }
 
         if timestamp > self.clock && !self.extend(timestamp) {
             return Err(StmError::Failure);
         }
 
-        if let Some(read) = self.reads.get_mut(&key) {
-            read.timestamp = timestamp;
-        } else {
-            self.reads.insert(
-                key,
-                ReadEntry {
-                    timestamp,
-                    standalone: None,
-                },
-            );
-        }
-
+        self.prim_reads.insert(key, (timestamp, Arc::clone(ctrl)));
         Ok(value)
     }
 
-    /// Buffer a write to a map-owned slot identified by `key` using the SSER+ protocol.
-    pub(crate) fn write_map_slot(
+    pub(crate) fn write_prim(
         &mut self,
-        key: SlotKey,
-        payload: WritePayload,
+        ctrl: &Arc<PrimControlBlock>,
+        value: u64,
+    ) -> StmClosureResult<()> {
+        #[cfg(feature = "profiling")]
+        {
+            self.tallies.n_write += 1;
+        }
+
+        let key = ctrl.address();
+        if let Some((slot_val, _, _)) = self.prim_writes.get_mut(&key) {
+            *slot_val = value;
+            return Ok(());
+        }
+
+        let Some(prev_timestamp) = ctrl.try_acquire(self.id) else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(&(read_ts, _)) = self.prim_reads.get(&key)
+            && read_ts != prev_timestamp
+        {
+            ctrl.unlock_restore(self.id, prev_timestamp);
+            return Err(StmError::Failure);
+        }
+
+        if prev_timestamp > self.clock && !self.extend(prev_timestamp) {
+            ctrl.unlock_restore(self.id, prev_timestamp);
+            return Err(StmError::Failure);
+        }
+
+        self.prim_writes
+            .insert(key, (value, prev_timestamp, Arc::clone(ctrl)));
+        Ok(())
+    }
+
+    pub(crate) fn read_generic(
+        &mut self,
+        ctrl: &Arc<GenericControlBlock>,
+    ) -> StmClosureResult<ArcAny> {
+        #[cfg(feature = "profiling")]
+        {
+            self.tallies.n_read += 1;
+        }
+
+        let key = ctrl.address();
+        if let Some((val, _, _)) = self.generic_writes.get(&key) {
+            #[cfg(feature = "profiling")]
+            {
+                self.tallies.n_read_after_write += 1;
+            }
+            return Ok(Arc::clone(val));
+        }
+
+        let Some((value, timestamp)) = ctrl.load_consistent() else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(&(read_ts, _)) = self.generic_reads.get(&key) {
+            #[cfg(feature = "profiling")]
+            {
+                self.tallies.n_redundant_read += 1;
+            }
+            if read_ts != timestamp {
+                return Err(StmError::Failure);
+            }
+            return Ok(value);
+        }
+
+        if timestamp > self.clock && !self.extend(timestamp) {
+            return Err(StmError::Failure);
+        }
+
+        self.generic_reads
+            .insert(key, (timestamp, Arc::clone(ctrl)));
+        Ok(value)
+    }
+
+    pub(crate) fn write_generic(
+        &mut self,
+        ctrl: &Arc<GenericControlBlock>,
+        value: ArcAny,
+    ) -> StmClosureResult<()> {
+        #[cfg(feature = "profiling")]
+        {
+            self.tallies.n_write += 1;
+        }
+
+        let key = ctrl.address();
+        if let Some((slot_val, _, _)) = self.generic_writes.get_mut(&key) {
+            *slot_val = value;
+            return Ok(());
+        }
+
+        let Some(prev_timestamp) = ctrl.try_acquire(self.id) else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(&(read_ts, _)) = self.generic_reads.get(&key)
+            && read_ts != prev_timestamp
+        {
+            ctrl.unlock_restore(self.id, prev_timestamp);
+            return Err(StmError::Failure);
+        }
+
+        if prev_timestamp > self.clock && !self.extend(prev_timestamp) {
+            ctrl.unlock_restore(self.id, prev_timestamp);
+            return Err(StmError::Failure);
+        }
+
+        self.generic_writes
+            .insert(key, (value, prev_timestamp, Arc::clone(ctrl)));
+        Ok(())
+    }
+}
+
+/// Map-component SSER+ typed sub-log helpers (crate-internal)
+impl Transaction {
+    #[inline]
+    pub(crate) fn read_beta(
+        &mut self,
+        beta: u8,
+        dart: DartIdType,
+        load_consistent: impl FnOnce() -> Option<(DartIdType, u64)>,
+    ) -> StmClosureResult<DartIdType> {
+        #[cfg(feature = "profiling")]
+        {
+            self.tallies.n_read += 1;
+        }
+
+        let key = pack_beta_key(beta, dart);
+        if let Some(&(val, _)) = self.map_logs.beta_writes.get(&key) {
+            #[cfg(feature = "profiling")]
+            {
+                self.tallies.n_read_after_write += 1;
+            }
+            return Ok(val);
+        }
+
+        let Some((value, timestamp)) = load_consistent() else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(&read_ts) = self.map_logs.beta_reads.get(&key) {
+            #[cfg(feature = "profiling")]
+            {
+                self.tallies.n_redundant_read += 1;
+            }
+            if read_ts != timestamp {
+                return Err(StmError::Failure);
+            }
+            return Ok(value);
+        }
+
+        if timestamp > self.clock && !self.extend(timestamp) {
+            return Err(StmError::Failure);
+        }
+
+        self.map_logs.beta_reads.insert(key, timestamp);
+        Ok(value)
+    }
+
+    #[inline]
+    pub(crate) fn write_beta(
+        &mut self,
+        beta: u8,
+        dart: DartIdType,
+        val: DartIdType,
         try_acquire: impl FnOnce(u64) -> Option<u64>,
         unlock_restore: impl FnOnce(u64, u64),
     ) -> StmClosureResult<()> {
@@ -710,70 +861,397 @@ impl Transaction {
             self.tallies.n_write += 1;
         }
 
-        if let Some(write) = self.writes.get_mut(&key) {
-            write.payload = payload;
+        let key = pack_beta_key(beta, dart);
+        if let Some((slot_val, _)) = self.map_logs.beta_writes.get_mut(&key) {
+            *slot_val = val;
             return Ok(());
         }
 
-        let Some(prev_timestamp) = try_acquire(self.id) else {
+        let Some(prev_ts) = try_acquire(self.id) else {
             return Err(StmError::Failure);
         };
 
-        if let Some(read) = self.reads.get(&key)
-            && read.timestamp != prev_timestamp
+        if let Some(&read_ts) = self.map_logs.beta_reads.get(&key)
+            && read_ts != prev_ts
         {
-            unlock_restore(self.id, prev_timestamp);
+            unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
-        if prev_timestamp > self.clock && !self.extend(prev_timestamp) {
-            unlock_restore(self.id, prev_timestamp);
+        if prev_ts > self.clock && !self.extend(prev_ts) {
+            unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
-        self.writes.insert(
-            key,
-            WriteEntry {
-                payload,
-                prev_timestamp,
-                standalone: None,
-            },
-        );
+        self.map_logs.beta_writes.insert(key, (val, prev_ts));
         Ok(())
     }
 
-    /// Read and replace a map-owned slot atomically within the transaction.
-    pub(crate) fn exchange_map_slot<T>(
+    #[inline]
+    pub(crate) fn exchange_beta(
         &mut self,
-        key: SlotKey,
-        payload: WritePayload,
+        beta: u8,
+        dart: DartIdType,
+        val: DartIdType,
+        load_consistent: impl FnOnce() -> Option<(DartIdType, u64)>,
+        try_acquire: impl FnOnce(u64) -> Option<u64>,
+        unlock_restore: impl FnOnce(u64, u64),
+    ) -> StmClosureResult<DartIdType> {
+        let old = self.read_beta(beta, dart, load_consistent)?;
+        self.write_beta(beta, dart, val, try_acquire, unlock_restore)?;
+        Ok(old)
+    }
+
+    #[inline]
+    pub(crate) fn read_unused(
+        &mut self,
+        dart: DartIdType,
+        load_consistent: impl FnOnce() -> Option<(bool, u64)>,
+    ) -> StmClosureResult<bool> {
+        #[cfg(feature = "profiling")]
+        {
+            self.tallies.n_read += 1;
+        }
+
+        if let Some(&(val, _)) = self.map_logs.unused_writes.get(&dart) {
+            #[cfg(feature = "profiling")]
+            {
+                self.tallies.n_read_after_write += 1;
+            }
+            return Ok(val);
+        }
+
+        let Some((value, timestamp)) = load_consistent() else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(&read_ts) = self.map_logs.unused_reads.get(&dart) {
+            #[cfg(feature = "profiling")]
+            {
+                self.tallies.n_redundant_read += 1;
+            }
+            if read_ts != timestamp {
+                return Err(StmError::Failure);
+            }
+            return Ok(value);
+        }
+
+        if timestamp > self.clock && !self.extend(timestamp) {
+            return Err(StmError::Failure);
+        }
+
+        self.map_logs.unused_reads.insert(dart, timestamp);
+        Ok(value)
+    }
+
+    #[inline]
+    pub(crate) fn write_unused(
+        &mut self,
+        dart: DartIdType,
+        val: bool,
+        try_acquire: impl FnOnce(u64) -> Option<u64>,
+        unlock_restore: impl FnOnce(u64, u64),
+    ) -> StmClosureResult<()> {
+        #[cfg(feature = "profiling")]
+        {
+            self.tallies.n_write += 1;
+        }
+
+        if let Some((slot_val, _)) = self.map_logs.unused_writes.get_mut(&dart) {
+            *slot_val = val;
+            return Ok(());
+        }
+
+        let Some(prev_ts) = try_acquire(self.id) else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(&read_ts) = self.map_logs.unused_reads.get(&dart)
+            && read_ts != prev_ts
+        {
+            unlock_restore(self.id, prev_ts);
+            return Err(StmError::Failure);
+        }
+
+        if prev_ts > self.clock && !self.extend(prev_ts) {
+            unlock_restore(self.id, prev_ts);
+            return Err(StmError::Failure);
+        }
+
+        self.map_logs.unused_writes.insert(dart, (val, prev_ts));
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn exchange_unused(
+        &mut self,
+        dart: DartIdType,
+        val: bool,
+        load_consistent: impl FnOnce() -> Option<(bool, u64)>,
+        try_acquire: impl FnOnce(u64) -> Option<u64>,
+        unlock_restore: impl FnOnce(u64, u64),
+    ) -> StmClosureResult<bool> {
+        let old = self.read_unused(dart, load_consistent)?;
+        self.write_unused(dart, val, try_acquire, unlock_restore)?;
+        Ok(old)
+    }
+
+    #[inline]
+    pub(crate) fn read_vertex<T>(
+        &mut self,
+        vid: VertexIdType,
         load_consistent: impl FnOnce() -> Option<(T, u64)>,
-        decode: impl FnOnce(&WritePayload) -> T,
+        decode: impl FnOnce(&VertexWritePayload) -> T,
+    ) -> StmClosureResult<T> {
+        #[cfg(feature = "profiling")]
+        {
+            self.tallies.n_read += 1;
+        }
+
+        if let Some((payload, _)) = self.map_logs.vertex_writes.get(&vid) {
+            #[cfg(feature = "profiling")]
+            {
+                self.tallies.n_read_after_write += 1;
+            }
+            return Ok(decode(payload));
+        }
+
+        let Some((value, timestamp)) = load_consistent() else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(&read_ts) = self.map_logs.vertex_reads.get(&vid) {
+            #[cfg(feature = "profiling")]
+            {
+                self.tallies.n_redundant_read += 1;
+            }
+            if read_ts != timestamp {
+                return Err(StmError::Failure);
+            }
+            return Ok(value);
+        }
+
+        if timestamp > self.clock && !self.extend(timestamp) {
+            return Err(StmError::Failure);
+        }
+
+        self.map_logs.vertex_reads.insert(vid, timestamp);
+        Ok(value)
+    }
+
+    #[inline]
+    pub(crate) fn write_vertex(
+        &mut self,
+        vid: VertexIdType,
+        payload: VertexWritePayload,
+        try_acquire: impl FnOnce(u64) -> Option<u64>,
+        unlock_restore: impl FnOnce(u64, u64),
+    ) -> StmClosureResult<()> {
+        #[cfg(feature = "profiling")]
+        {
+            self.tallies.n_write += 1;
+        }
+
+        if let Some((slot_payload, _)) = self.map_logs.vertex_writes.get_mut(&vid) {
+            *slot_payload = payload;
+            return Ok(());
+        }
+
+        let Some(prev_ts) = try_acquire(self.id) else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(&read_ts) = self.map_logs.vertex_reads.get(&vid)
+            && read_ts != prev_ts
+        {
+            unlock_restore(self.id, prev_ts);
+            return Err(StmError::Failure);
+        }
+
+        if prev_ts > self.clock && !self.extend(prev_ts) {
+            unlock_restore(self.id, prev_ts);
+            return Err(StmError::Failure);
+        }
+
+        self.map_logs.vertex_writes.insert(vid, (payload, prev_ts));
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn exchange_vertex<T>(
+        &mut self,
+        vid: VertexIdType,
+        payload: VertexWritePayload,
+        load_consistent: impl FnOnce() -> Option<(T, u64)>,
+        decode: impl FnOnce(&VertexWritePayload) -> T,
         try_acquire: impl FnOnce(u64) -> Option<u64>,
         unlock_restore: impl FnOnce(u64, u64),
     ) -> StmClosureResult<T> {
-        let old = self.read_map_slot(key, load_consistent, decode)?;
-        self.write_map_slot(key, payload, try_acquire, unlock_restore)?;
+        let old = self.read_vertex(vid, load_consistent, decode)?;
+        self.write_vertex(vid, payload, try_acquire, unlock_restore)?;
+        Ok(old)
+    }
+
+    #[inline]
+    pub(crate) fn read_attr<A: Copy + Send + Sync + 'static>(
+        &mut self,
+        bucket: u8,
+        id: u32,
+        load_consistent: impl FnOnce() -> Option<(Option<A>, u64)>,
+    ) -> StmClosureResult<Option<A>> {
+        #[cfg(feature = "profiling")]
+        {
+            self.tallies.n_read += 1;
+        }
+
+        let tid = TypeId::of::<A>();
+        if let Some(log) = self.map_logs.attrs.get(&tid)
+            && let Some(&(val, _)) = log.typed_writes::<A>().entries.get(&id)
+        {
+            #[cfg(feature = "profiling")]
+            {
+                self.tallies.n_read_after_write += 1;
+            }
+            return Ok(val);
+        }
+
+        let Some((value, timestamp)) = load_consistent() else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(log) = self.map_logs.attrs.get(&tid)
+            && let Some(&read_ts) = log.reads.get(&id)
+        {
+            #[cfg(feature = "profiling")]
+            {
+                self.tallies.n_redundant_read += 1;
+            }
+            if read_ts != timestamp {
+                return Err(StmError::Failure);
+            }
+            return Ok(value);
+        }
+
+        if timestamp > self.clock && !self.extend(timestamp) {
+            return Err(StmError::Failure);
+        }
+
+        self.map_logs
+            .attrs
+            .entry(tid)
+            .or_insert_with(|| AttrTypeLog::new::<A>(bucket))
+            .reads
+            .insert(id, timestamp);
+        Ok(value)
+    }
+
+    #[inline]
+    pub(crate) fn write_attr<A: Copy + Send + Sync + 'static>(
+        &mut self,
+        bucket: u8,
+        id: u32,
+        val: Option<A>,
+        try_acquire: impl FnOnce(u64) -> Option<u64>,
+        unlock_restore: impl FnOnce(u64, u64),
+    ) -> StmClosureResult<()> {
+        #[cfg(feature = "profiling")]
+        {
+            self.tallies.n_write += 1;
+        }
+
+        let tid = TypeId::of::<A>();
+        if let Some(log) = self.map_logs.attrs.get_mut(&tid)
+            && let Some((slot_val, _)) = log.typed_writes_mut::<A>().entries.get_mut(&id)
+        {
+            *slot_val = val;
+            return Ok(());
+        }
+
+        let Some(prev_ts) = try_acquire(self.id) else {
+            return Err(StmError::Failure);
+        };
+
+        if let Some(log) = self.map_logs.attrs.get(&tid)
+            && let Some(&read_ts) = log.reads.get(&id)
+            && read_ts != prev_ts
+        {
+            unlock_restore(self.id, prev_ts);
+            return Err(StmError::Failure);
+        }
+
+        if prev_ts > self.clock && !self.extend(prev_ts) {
+            unlock_restore(self.id, prev_ts);
+            return Err(StmError::Failure);
+        }
+
+        self.map_logs
+            .attrs
+            .entry(tid)
+            .or_insert_with(|| AttrTypeLog::new::<A>(bucket))
+            .typed_writes_mut::<A>()
+            .entries
+            .insert(id, (val, prev_ts));
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn exchange_attr<A: Copy + Send + Sync + 'static>(
+        &mut self,
+        bucket: u8,
+        id: u32,
+        val: Option<A>,
+        load_consistent: impl FnOnce() -> Option<(Option<A>, u64)>,
+        try_acquire: impl FnOnce(u64) -> Option<u64>,
+        unlock_restore: impl FnOnce(u64, u64),
+    ) -> StmClosureResult<Option<A>> {
+        let old = self.read_attr::<A>(bucket, id, load_consistent)?;
+        self.write_attr::<A>(bucket, id, val, try_acquire, unlock_restore)?;
         Ok(old)
     }
 }
 
 /// Internal SSER+ routines
 impl Transaction {
+    #[inline]
+    fn has_any_writes(&self) -> bool {
+        self.map_logs.has_writes()
+            || !self.prim_writes.is_empty()
+            || !self.generic_writes.is_empty()
+    }
+
     pub(crate) fn extend(&mut self, timestamp: u64) -> bool {
-        let target = self.target();
-        for (key, read) in &self.reads {
-            if let Some(write) = self.writes.get(key) {
-                if write.prev_timestamp != read.timestamp {
-                    return false;
+        if self.map_logs.has_reads() && !self.target().validate_reads(&self.map_logs) {
+            return false;
+        }
+
+        if !self.prim_reads.is_empty() {
+            let has_writes = !self.prim_writes.is_empty();
+            for (key, (read_ts, ctrl)) in &self.prim_reads {
+                if has_writes && let Some(&(_, prev_ts, _)) = self.prim_writes.get(key) {
+                    if prev_ts != *read_ts {
+                        return false;
+                    }
+                } else {
+                    let meta = ctrl.load_meta_acquire();
+                    if is_locked(meta) || timestamp_of(meta) != *read_ts {
+                        return false;
+                    }
                 }
-            } else {
-                let meta = match &read.standalone {
-                    Some(sref) => sref.load_meta_acquire(),
-                    None => target.load_meta(key),
-                };
-                if is_locked(meta) || timestamp_of(meta) != read.timestamp {
-                    return false;
+            }
+        }
+
+        if !self.generic_reads.is_empty() {
+            let has_writes = !self.generic_writes.is_empty();
+            for (key, (read_ts, ctrl)) in &self.generic_reads {
+                if has_writes && let Some((_, prev_ts, _)) = self.generic_writes.get(key) {
+                    if *prev_ts != *read_ts {
+                        return false;
+                    }
+                } else {
+                    let meta = ctrl.load_meta_acquire();
+                    if is_locked(meta) || timestamp_of(meta) != *read_ts {
+                        return false;
+                    }
                 }
             }
         }
@@ -784,19 +1262,24 @@ impl Transaction {
 
     fn clear(&mut self) {
         self.release_writes();
-        self.reads.clear();
+        self.map_logs.clear_reads();
+        self.prim_reads.clear();
+        self.generic_reads.clear();
         self.clock = 0;
     }
 
     fn release_writes(&mut self) {
-        let writes = std::mem::take(&mut self.writes);
         let tx_id = self.id;
-        let target = self.target();
-        for (key, write) in writes {
-            match write.standalone {
-                Some(sref) => sref.unlock_restore(tx_id, write.prev_timestamp),
-                None => target.unlock_slot(&key, tx_id, write.prev_timestamp),
-            }
+        if self.map_logs.has_writes() {
+            // SAFETY: `self.target` outlives `self` and does not alias `self.map_logs`.
+            let target = unsafe { &*self.target };
+            target.unlock_writes(&mut self.map_logs, tx_id);
+        }
+        for (_, (_, prev_ts, ctrl)) in self.prim_writes.drain() {
+            ctrl.unlock_restore(tx_id, prev_ts);
+        }
+        for (_, (_, prev_ts, ctrl)) in self.generic_writes.drain() {
+            ctrl.unlock_restore(tx_id, prev_ts);
         }
     }
 
@@ -806,7 +1289,7 @@ impl Transaction {
             return false;
         }
 
-        if !self.writes.is_empty() {
+        if self.has_any_writes() {
             let commit_timestamp = self.clock.checked_add(1).expect("SSER+ timestamp overflow");
             assert!(
                 commit_timestamp <= MAX_TIMESTAMP,
@@ -814,22 +1297,26 @@ impl Transaction {
             );
             self.clock = commit_timestamp;
 
-            let writes = std::mem::take(&mut self.writes);
-            let target = self.target();
-
             // Release fence orders prior lock acquisitions before the relaxed value stores
             // so concurrent seqlock readers cannot observe a new value with an old meta.
             std::sync::atomic::fence(Ordering::Release);
 
-            for (key, write) in writes {
-                match write.standalone {
-                    Some(sref) => sref.commit_store(write.payload, commit_timestamp),
-                    None => target.commit_slot(&key, write.payload, commit_timestamp),
-                }
+            if self.map_logs.has_writes() {
+                // SAFETY: `self.target` outlives `self` and does not alias `self.map_logs`.
+                let target = unsafe { &*self.target };
+                target.commit_writes(&mut self.map_logs, commit_timestamp);
+            }
+            for (_, (raw, _, ctrl)) in self.prim_writes.drain() {
+                ctrl.commit_store(raw, commit_timestamp);
+            }
+            for (_, (val, _, ctrl)) in self.generic_writes.drain() {
+                ctrl.commit_store(val, commit_timestamp);
             }
         }
 
-        self.reads.clear();
+        self.map_logs.clear_reads();
+        self.prim_reads.clear();
+        self.generic_reads.clear();
         true
     }
 

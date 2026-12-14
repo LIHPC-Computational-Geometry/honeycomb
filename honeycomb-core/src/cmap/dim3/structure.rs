@@ -14,8 +14,8 @@ use crate::{
     },
     geometry::CoordsFloat,
     stm::{
-        SlotKey, SserpTarget, StmClosureResult, Transaction, TransactionClosureResult,
-        WritePayload, abort, atomically, atomically_with_err,
+        MapLogs, SserpTarget, StmClosureResult, Transaction, TransactionClosureResult, abort,
+        atomically, atomically_with_err,
     },
 };
 
@@ -38,42 +38,57 @@ unsafe impl<T: CoordsFloat> Send for CMap3<T> {}
 unsafe impl<T: CoordsFloat> Sync for CMap3<T> {}
 
 impl<T: CoordsFloat> SserpTarget for CMap3<T> {
-    fn load_meta(&self, key: &SlotKey) -> u64 {
-        match *key {
-            SlotKey::Beta { beta, dart } => self.betas.load_meta(beta, dart),
-            SlotKey::Unused(dart) => self.unused_darts.load_meta(dart),
-            SlotKey::Vertex(vid) => self.vertices.load_meta(vid),
-            SlotKey::Attribute { .. } => self.attributes.load_meta(key),
-            _ => unreachable!("unsupported SlotKey for CMap3"),
+    fn validate_reads(&self, logs: &MapLogs) -> bool {
+        self.betas
+            .validate_reads(&logs.beta_reads, &logs.beta_writes)
+            && self
+                .unused_darts
+                .validate_reads(&logs.unused_reads, &logs.unused_writes)
+            && self
+                .vertices
+                .validate_reads(&logs.vertex_reads, &logs.vertex_writes)
+            && (logs.attrs.is_empty() || self.attributes.validate_reads(logs))
+    }
+
+    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: u64) {
+        if !logs.beta_writes.is_empty() {
+            self.betas.commit_writes(&mut logs.beta_writes, commit_ts);
+        }
+        if !logs.unused_writes.is_empty() {
+            self.unused_darts
+                .commit_writes(&mut logs.unused_writes, commit_ts);
+        }
+        if !logs.vertex_writes.is_empty() {
+            self.vertices
+                .commit_writes(&mut logs.vertex_writes, commit_ts);
+        }
+        if !logs.attrs.is_empty() {
+            self.attributes.commit_writes(logs, commit_ts);
         }
     }
 
-    fn commit_slot(&self, key: &SlotKey, payload: WritePayload, commit_ts: u64) {
-        match (*key, payload) {
-            (SlotKey::Beta { beta, dart }, WritePayload::Beta(val)) => {
-                self.betas.commit_slot(beta, dart, val, commit_ts);
-            }
-            (SlotKey::Unused(dart), WritePayload::Unused(val)) => {
-                self.unused_darts.commit_slot(dart, val, commit_ts);
-            }
-            (SlotKey::Vertex(vid), payload) => {
-                self.vertices.commit_slot(vid, payload, commit_ts);
-            }
-            (SlotKey::Attribute { .. }, payload) => {
-                self.attributes.commit_slot(key, payload, commit_ts);
-            }
-            _ => unreachable!("mismatched SlotKey and WritePayload for CMap3"),
+    fn unlock_writes(&self, logs: &mut MapLogs, tx_id: u64) {
+        if !logs.beta_writes.is_empty() {
+            self.betas.unlock_writes(&mut logs.beta_writes, tx_id);
+        }
+        if !logs.unused_writes.is_empty() {
+            self.unused_darts
+                .unlock_writes(&mut logs.unused_writes, tx_id);
+        }
+        if !logs.vertex_writes.is_empty() {
+            self.vertices.unlock_writes(&mut logs.vertex_writes, tx_id);
+        }
+        if !logs.attrs.is_empty() {
+            self.attributes.unlock_writes(logs, tx_id);
         }
     }
 
-    fn unlock_slot(&self, key: &SlotKey, tx_id: u64, prev_ts: u64) {
-        match *key {
-            SlotKey::Beta { beta, dart } => self.betas.unlock_slot(beta, dart, tx_id, prev_ts),
-            SlotKey::Unused(dart) => self.unused_darts.unlock_slot(dart, tx_id, prev_ts),
-            SlotKey::Vertex(vid) => self.vertices.unlock_slot(vid, tx_id, prev_ts),
-            SlotKey::Attribute { .. } => self.attributes.unlock_slot(key, tx_id, prev_ts),
-            _ => unreachable!("unsupported SlotKey for CMap3"),
-        }
+    #[cfg(debug_assertions)]
+    fn owns_component(&self, addr: usize) -> bool {
+        std::ptr::from_ref(&self.betas) as usize == addr
+            || std::ptr::from_ref(&self.unused_darts) as usize == addr
+            || std::ptr::from_ref(&self.vertices) as usize == addr
+            || self.attributes.owns_component(addr)
     }
 }
 

@@ -7,10 +7,11 @@ use std::any::{Any, type_name};
 use std::fmt::Debug;
 
 use downcast_rs::{Downcast, impl_downcast};
+use rustc_hash::FxHashMap;
 
 use crate::attributes::AttributeError;
 use crate::cmap::{DartIdType, OrbitPolicy};
-use crate::stm::{StmClosureResult, Transaction, TransactionClosureResult};
+use crate::stm::{AttrWriteLog, StmClosureResult, Transaction, TransactionClosureResult};
 
 /// # Generic attribute trait
 ///
@@ -233,19 +234,20 @@ pub trait UnknownAttributeStorage: Any + Debug + Downcast {
         inp: DartIdType,
     ) -> TransactionClosureResult<(), AttributeError>;
 
-    /// Load the current SSER+ metadata word for slot `id` (used during transaction read-set
-    /// validation).
+    /// Validate all logged read timestamps for this attribute storage against current
+    /// slot metadata and its buffered write map.
     #[doc(hidden)]
-    fn load_meta(&self, id: u32) -> u64;
+    fn validate_reads(&self, reads: &FxHashMap<u32, u64>, writes: &dyn AttrWriteLog) -> bool;
 
-    /// Downcast `value` (boxed `Option<A>`) and commit it to slot `id`, releasing the SSER+
-    /// write lock with `commit_ts`.
+    /// Downcast `writes` once to this storage's typed write map and commit every buffered
+    /// slot, releasing its SSER+ write lock with `commit_ts`.
     #[doc(hidden)]
-    fn commit_slot(&self, id: u32, value: Box<dyn Any + Send + Sync>, commit_ts: u64);
+    fn commit_writes(&self, writes: &mut dyn AttrWriteLog, commit_ts: u64);
 
-    /// Release the SSER+ write lock on slot `id`, restoring `prev_ts` on abort or rollback.
+    /// Downcast `writes` once to this storage's typed write map and release every held
+    /// SSER+ write lock, restoring each slot's previous timestamp.
     #[doc(hidden)]
-    fn unlock_slot(&self, id: u32, tx_id: u64, prev_ts: u64);
+    fn unlock_writes(&self, writes: &mut dyn AttrWriteLog, tx_id: u64);
 }
 
 impl_downcast!(UnknownAttributeStorage);

@@ -3,10 +3,14 @@ use std::ops::{Index, IndexMut};
 #[cfg(feature = "par-internals")]
 use rayon::prelude::*;
 
+use rustc_hash::FxHashMap;
+
 use crate::cmap::{LinkError, NULL_DART_ID};
 use crate::stm::{
-    SlotKey, StmClosureResult, Transaction, TransactionClosureResult, WritePayload, abort,
+    StmClosureResult, Transaction, TransactionClosureResult, abort,
+    meta::{is_locked, timestamp_of},
     slots::TDartSlot,
+    transaction::unpack_beta_key,
 };
 
 use super::identifiers::DartIdType;
@@ -69,18 +73,9 @@ impl<const N: usize> BetaFunctions<N> {
         beta: u8,
         dart_id: DartIdType,
     ) -> StmClosureResult<DartIdType> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self[(beta, dart_id)];
-        t.read_map_slot(
-            SlotKey::Beta {
-                beta,
-                dart: dart_id,
-            },
-            || slot.load_consistent(),
-            |payload| match *payload {
-                WritePayload::Beta(v) => v,
-                _ => unreachable!("mismatched WritePayload for Beta slot"),
-            },
-        )
+        t.read_beta(beta, dart_id, || slot.load_consistent())
     }
 
     /// Write beta image `beta(dart_id) = val` transactionally.
@@ -91,13 +86,12 @@ impl<const N: usize> BetaFunctions<N> {
         dart_id: DartIdType,
         val: DartIdType,
     ) -> StmClosureResult<()> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self[(beta, dart_id)];
-        t.write_map_slot(
-            SlotKey::Beta {
-                beta,
-                dart: dart_id,
-            },
-            WritePayload::Beta(val),
+        t.write_beta(
+            beta,
+            dart_id,
+            val,
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )
@@ -111,42 +105,62 @@ impl<const N: usize> BetaFunctions<N> {
         dart_id: DartIdType,
         val: DartIdType,
     ) -> StmClosureResult<DartIdType> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self[(beta, dart_id)];
-        t.exchange_map_slot(
-            SlotKey::Beta {
-                beta,
-                dart: dart_id,
-            },
-            WritePayload::Beta(val),
+        t.exchange_beta(
+            beta,
+            dart_id,
+            val,
             || slot.load_consistent(),
-            |payload| match *payload {
-                WritePayload::Beta(v) => v,
-                _ => unreachable!("mismatched WritePayload for Beta slot"),
-            },
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )
     }
 
     #[inline]
-    pub(crate) fn load_meta(&self, beta: u8, dart_id: DartIdType) -> u64 {
-        self[(beta, dart_id)].load_meta_acquire()
+    pub(crate) fn validate_reads(
+        &self,
+        reads: &FxHashMap<u64, u64>,
+        writes: &FxHashMap<u64, (DartIdType, u64)>,
+    ) -> bool {
+        if reads.is_empty() {
+            return true;
+        }
+        let has_writes = !writes.is_empty();
+        for (&key, &read_ts) in reads {
+            if has_writes && let Some(&(_, prev_ts)) = writes.get(&key) {
+                if prev_ts != read_ts {
+                    return false;
+                }
+            } else {
+                let (beta, dart) = unpack_beta_key(key);
+                let meta = self[(beta, dart)].load_meta_acquire();
+                if is_locked(meta) || timestamp_of(meta) != read_ts {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     #[inline]
-    pub(crate) fn commit_slot(
+    pub(crate) fn commit_writes(
         &self,
-        beta: u8,
-        dart_id: DartIdType,
-        val: DartIdType,
+        writes: &mut FxHashMap<u64, (DartIdType, u64)>,
         commit_ts: u64,
     ) {
-        self[(beta, dart_id)].commit_store(val, commit_ts);
+        for (key, (val, _)) in writes.drain() {
+            let (beta, dart) = unpack_beta_key(key);
+            self[(beta, dart)].commit_store(val, commit_ts);
+        }
     }
 
     #[inline]
-    pub(crate) fn unlock_slot(&self, beta: u8, dart_id: DartIdType, tx_id: u64, prev_ts: u64) {
-        self[(beta, dart_id)].unlock_restore(tx_id, prev_ts);
+    pub(crate) fn unlock_writes(&self, writes: &mut FxHashMap<u64, (DartIdType, u64)>, tx_id: u64) {
+        for (key, (_, prev_ts)) in writes.drain() {
+            let (beta, dart) = unpack_beta_key(key);
+            self[(beta, dart)].unlock_restore(tx_id, prev_ts);
+        }
     }
 }
 

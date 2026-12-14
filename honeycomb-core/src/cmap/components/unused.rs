@@ -6,7 +6,13 @@ use std::{
 #[cfg(feature = "par-internals")]
 use rayon::prelude::*;
 
-use crate::stm::{SlotKey, StmClosureResult, Transaction, WritePayload, slots::TBoolSlot};
+use rustc_hash::FxHashMap;
+
+use crate::stm::{
+    StmClosureResult, Transaction,
+    meta::{is_locked, timestamp_of},
+    slots::TBoolSlot,
+};
 
 use super::identifiers::DartIdType;
 
@@ -61,15 +67,9 @@ impl UnusedDarts {
 
     /// Read the unused mark of `dart_id` transactionally.
     pub fn read_tx(&self, t: &mut Transaction, dart_id: DartIdType) -> StmClosureResult<bool> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self.0[dart_id as usize];
-        t.read_map_slot(
-            SlotKey::Unused(dart_id),
-            || slot.load_consistent(),
-            |payload| match *payload {
-                WritePayload::Unused(v) => v,
-                _ => unreachable!("mismatched WritePayload for Unused slot"),
-            },
-        )
+        t.read_unused(dart_id, || slot.load_consistent())
     }
 
     /// Write the unused mark of `dart_id` transactionally.
@@ -79,10 +79,11 @@ impl UnusedDarts {
         dart_id: DartIdType,
         val: bool,
     ) -> StmClosureResult<()> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self.0[dart_id as usize];
-        t.write_map_slot(
-            SlotKey::Unused(dart_id),
-            WritePayload::Unused(val),
+        t.write_unused(
+            dart_id,
+            val,
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )
@@ -95,33 +96,62 @@ impl UnusedDarts {
         dart_id: DartIdType,
         val: bool,
     ) -> StmClosureResult<bool> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
         let slot = &self.0[dart_id as usize];
-        t.exchange_map_slot(
-            SlotKey::Unused(dart_id),
-            WritePayload::Unused(val),
+        t.exchange_unused(
+            dart_id,
+            val,
             || slot.load_consistent(),
-            |payload| match *payload {
-                WritePayload::Unused(v) => v,
-                _ => unreachable!("mismatched WritePayload for Unused slot"),
-            },
             |tx_id| slot.try_acquire(tx_id),
             |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
         )
     }
 
     #[inline]
-    pub(crate) fn load_meta(&self, dart_id: DartIdType) -> u64 {
-        self.0[dart_id as usize].load_meta_acquire()
+    pub(crate) fn validate_reads(
+        &self,
+        reads: &FxHashMap<DartIdType, u64>,
+        writes: &FxHashMap<DartIdType, (bool, u64)>,
+    ) -> bool {
+        if reads.is_empty() {
+            return true;
+        }
+        let has_writes = !writes.is_empty();
+        for (&dart, &read_ts) in reads {
+            if has_writes && let Some(&(_, prev_ts)) = writes.get(&dart) {
+                if prev_ts != read_ts {
+                    return false;
+                }
+            } else {
+                let meta = self.0[dart as usize].load_meta_acquire();
+                if is_locked(meta) || timestamp_of(meta) != read_ts {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     #[inline]
-    pub(crate) fn commit_slot(&self, dart_id: DartIdType, val: bool, commit_ts: u64) {
-        self.0[dart_id as usize].commit_store(val, commit_ts);
+    pub(crate) fn commit_writes(
+        &self,
+        writes: &mut FxHashMap<DartIdType, (bool, u64)>,
+        commit_ts: u64,
+    ) {
+        for (dart, (val, _)) in writes.drain() {
+            self.0[dart as usize].commit_store(val, commit_ts);
+        }
     }
 
     #[inline]
-    pub(crate) fn unlock_slot(&self, dart_id: DartIdType, tx_id: u64, prev_ts: u64) {
-        self.0[dart_id as usize].unlock_restore(tx_id, prev_ts);
+    pub(crate) fn unlock_writes(
+        &self,
+        writes: &mut FxHashMap<DartIdType, (bool, u64)>,
+        tx_id: u64,
+    ) {
+        for (dart, (_, prev_ts)) in writes.drain() {
+            self.0[dart as usize].unlock_restore(tx_id, prev_ts);
+        }
     }
 }
 

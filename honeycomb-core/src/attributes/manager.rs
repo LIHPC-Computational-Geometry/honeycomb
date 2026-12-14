@@ -11,9 +11,7 @@ use crate::attributes::{
     AttributeBind, AttributeError, AttributeStorage, AttributeUpdate, UnknownAttributeStorage,
 };
 use crate::cmap::{DartIdType, OrbitPolicy};
-use crate::stm::{
-    SlotKey, SserpTarget, StmClosureResult, Transaction, TransactionClosureResult, WritePayload,
-};
+use crate::stm::{MapLogs, SserpTarget, StmClosureResult, Transaction, TransactionClosureResult};
 
 // convenience macros
 
@@ -116,43 +114,42 @@ impl AttrStorageManager {
 }
 
 impl SserpTarget for AttrStorageManager {
-    fn load_meta(&self, key: &SlotKey) -> u64 {
-        let SlotKey::Attribute {
-            bucket,
-            type_id,
-            id,
-        } = *key
-        else {
-            unreachable!("unsupported SlotKey for AttrStorageManager")
-        };
-        self.get_map_by_bucket(bucket)[&type_id].load_meta(id)
+    fn validate_reads(&self, logs: &MapLogs) -> bool {
+        for (tid, log) in &logs.attrs {
+            if !log.reads.is_empty()
+                && !self.get_map_by_bucket(log.bucket)[tid].validate_reads(&log.reads, &*log.writes)
+            {
+                return false;
+            }
+        }
+        true
     }
 
-    fn commit_slot(&self, key: &SlotKey, payload: WritePayload, commit_ts: u64) {
-        let (
-            SlotKey::Attribute {
-                bucket,
-                type_id,
-                id,
-            },
-            WritePayload::Attribute(val),
-        ) = (*key, payload)
-        else {
-            unreachable!("mismatched SlotKey and WritePayload for AttrStorageManager")
-        };
-        self.get_map_by_bucket(bucket)[&type_id].commit_slot(id, val, commit_ts);
+    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: u64) {
+        for (tid, log) in &mut logs.attrs {
+            if !log.writes.is_empty() {
+                self.get_map_by_bucket(log.bucket)[tid].commit_writes(&mut *log.writes, commit_ts);
+            }
+        }
     }
 
-    fn unlock_slot(&self, key: &SlotKey, tx_id: u64, prev_ts: u64) {
-        let SlotKey::Attribute {
-            bucket,
-            type_id,
-            id,
-        } = *key
-        else {
-            unreachable!("unsupported SlotKey for AttrStorageManager")
-        };
-        self.get_map_by_bucket(bucket)[&type_id].unlock_slot(id, tx_id, prev_ts);
+    fn unlock_writes(&self, logs: &mut MapLogs, tx_id: u64) {
+        for (tid, log) in &mut logs.attrs {
+            if !log.writes.is_empty() {
+                self.get_map_by_bucket(log.bucket)[tid].unlock_writes(&mut *log.writes, tx_id);
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn owns_component(&self, addr: usize) -> bool {
+        self.icells
+            .iter()
+            .chain(std::iter::once(&self.others))
+            .any(|m| {
+                m.values()
+                    .any(|s| std::ptr::from_ref(&**s).cast::<()>() as usize == addr)
+            })
     }
 }
 
