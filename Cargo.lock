@@ -219,7 +219,7 @@ dependencies = [
  "rand 0.10.4",
  "rayon",
  "regex",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "smallvec 2.0.0-beta.5",
  "thiserror 2.0.21",
  "tikv-jemallocator",
@@ -1293,7 +1293,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "regex",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "shlex",
  "syn 2.0.119",
 ]
@@ -2093,7 +2093,7 @@ checksum = "8cbc74db0c097dcc9f4643a23460b981c07b11ebef0da6a6389c9feb4cd980ac"
 dependencies = [
  "cfg-if",
  "parking_lot",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "rustversion",
  "thiserror 2.0.21",
 ]
@@ -2638,7 +2638,7 @@ dependencies = [
  "loom",
  "num-traits",
  "rayon",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "rustversion",
  "thiserror 2.0.21",
  "vtkio",
@@ -2651,7 +2651,7 @@ dependencies = [
  "honeycomb-core",
  "num-traits",
  "rayon",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "rustversion",
  "smallvec 2.0.0-beta.5",
  "thiserror 2.0.21",
@@ -4281,9 +4281,9 @@ checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.3"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustc_version"
