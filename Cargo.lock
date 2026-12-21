@@ -2634,7 +2634,7 @@ dependencies = [
  "anyhow",
  "downcast-rs 2.0.2",
  "fast-stm",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "loom",
  "num-traits",
  "rayon",
@@ -2667,7 +2667,7 @@ dependencies = [
  "bevy_mod_picking",
  "egui_dock",
  "honeycomb-core",
- "itertools 0.15.0",
+ "itertools 0.16.0",
 ]
 
 [[package]]
@@ -2852,9 +2852,9 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
 dependencies = [
  "either",
 ]
