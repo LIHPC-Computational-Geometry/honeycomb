@@ -4,6 +4,7 @@
 //! these slots live inline inside map vectors (`UnusedDarts`, `BetaFunctions`, etc.) and are
 //! logged in compact typed sub-logs on [`Transaction`][super::Transaction].
 
+use std::any::Any;
 use std::cell::UnsafeCell;
 use std::fmt::{self, Debug};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,6 +19,7 @@ use super::meta::{
     timestamp_of, timestamp_of_62, try_acquire_meta, try_acquire_meta_62, unlock_restore_meta,
     unlock_restore_meta_62,
 };
+use super::transaction::{Timestamp, VertexWritePayload};
 
 const _: () = assert!(size_of::<DartIdType>() == size_of::<u32>());
 const _: () = assert!(size_of::<TBoolSlot>() == 8);
@@ -204,7 +206,7 @@ impl TDartSlot {
     #[inline]
     pub(crate) fn write_atomic(&self, val: DartIdType) {
         let cur = self.word.load(Ordering::Relaxed);
-        let next = ((val as u64) << 32) | (cur & Self::META_MASK);
+        let next = (u64::from(val) << 32) | (cur & Self::META_MASK);
         self.word.store(next, Ordering::Release);
     }
 
@@ -464,6 +466,155 @@ impl<T: CoordsFloat> TVertex3<T> {
         };
         self.meta
             .store(make_unlocked_62(commit_ts, present), Ordering::Release);
+    }
+}
+
+/// Crate-internal abstraction over inline vertex slots ([`TVertex2<T>`] and [`TVertex3<T>`])
+/// so [`Transaction`][super::Transaction] can access vertex slots directly without closure
+/// indirection.
+pub(crate) trait VertexSlot {
+    type Value: Copy;
+
+    fn load_consistent(&self) -> Option<(Self::Value, Timestamp)>;
+    fn load_locked(&self) -> Self::Value;
+    fn try_acquire(&self, tx_id: u64) -> Option<Timestamp>;
+    fn unlock_restore(&self, tx_id: u64, prev_ts: Timestamp);
+    fn encode_payload(val: Self::Value) -> VertexWritePayload;
+    fn decode_payload(payload: &VertexWritePayload) -> Self::Value;
+    fn take_payload(payload: VertexWritePayload) -> Self::Value;
+}
+
+impl<T: CoordsFloat> VertexSlot for TVertex2<T> {
+    type Value = Option<Vertex2<T>>;
+
+    #[inline]
+    fn load_consistent(&self) -> Option<(Self::Value, Timestamp)> {
+        Self::load_consistent(self)
+    }
+
+    #[inline]
+    fn load_locked(&self) -> Self::Value {
+        Self::load_locked(self)
+    }
+
+    #[inline]
+    fn try_acquire(&self, tx_id: u64) -> Option<Timestamp> {
+        Self::try_acquire(self, tx_id)
+    }
+
+    #[inline]
+    fn unlock_restore(&self, tx_id: u64, prev_ts: Timestamp) {
+        Self::unlock_restore(self, tx_id, prev_ts);
+    }
+
+    #[inline]
+    fn encode_payload(val: Self::Value) -> VertexWritePayload {
+        if let Some(&v) = (&val as &dyn Any).downcast_ref::<Option<Vertex2<f64>>>() {
+            VertexWritePayload::V2F64(v)
+        } else if let Some(&v) = (&val as &dyn Any).downcast_ref::<Option<Vertex2<f32>>>() {
+            VertexWritePayload::V2F32(v)
+        } else {
+            VertexWritePayload::Any(Box::new(val))
+        }
+    }
+
+    #[inline]
+    fn decode_payload(payload: &VertexWritePayload) -> Self::Value {
+        match payload {
+            VertexWritePayload::V2F64(v) => *(v as &dyn Any)
+                .downcast_ref::<Option<Vertex2<T>>>()
+                .expect("mismatched f64 Vertex2 payload"),
+            VertexWritePayload::V2F32(v) => *(v as &dyn Any)
+                .downcast_ref::<Option<Vertex2<T>>>()
+                .expect("mismatched f32 Vertex2 payload"),
+            VertexWritePayload::Any(boxed) => *boxed
+                .downcast_ref::<Option<Vertex2<T>>>()
+                .expect("mismatched generic Vertex2 payload"),
+            _ => unreachable!("mismatched VertexWritePayload for Vertex2 slot"),
+        }
+    }
+
+    #[inline]
+    fn take_payload(payload: VertexWritePayload) -> Self::Value {
+        match payload {
+            VertexWritePayload::V2F64(v) => *(&v as &dyn Any)
+                .downcast_ref::<Option<Vertex2<T>>>()
+                .expect("mismatched f64 Vertex2 payload"),
+            VertexWritePayload::V2F32(v) => *(&v as &dyn Any)
+                .downcast_ref::<Option<Vertex2<T>>>()
+                .expect("mismatched f32 Vertex2 payload"),
+            VertexWritePayload::Any(boxed) => *boxed
+                .downcast::<Option<Vertex2<T>>>()
+                .expect("mismatched generic Vertex2 payload"),
+            _ => unreachable!("mismatched VertexWritePayload for Vertex2 slot"),
+        }
+    }
+}
+
+impl<T: CoordsFloat> VertexSlot for TVertex3<T> {
+    type Value = Option<Vertex3<T>>;
+
+    #[inline]
+    fn load_consistent(&self) -> Option<(Self::Value, Timestamp)> {
+        Self::load_consistent(self)
+    }
+
+    #[inline]
+    fn load_locked(&self) -> Self::Value {
+        Self::load_locked(self)
+    }
+
+    #[inline]
+    fn try_acquire(&self, tx_id: u64) -> Option<Timestamp> {
+        Self::try_acquire(self, tx_id)
+    }
+
+    #[inline]
+    fn unlock_restore(&self, tx_id: u64, prev_ts: Timestamp) {
+        Self::unlock_restore(self, tx_id, prev_ts);
+    }
+
+    #[inline]
+    fn encode_payload(val: Self::Value) -> VertexWritePayload {
+        if let Some(&v) = (&val as &dyn Any).downcast_ref::<Option<Vertex3<f64>>>() {
+            VertexWritePayload::V3F64(v)
+        } else if let Some(&v) = (&val as &dyn Any).downcast_ref::<Option<Vertex3<f32>>>() {
+            VertexWritePayload::V3F32(v)
+        } else {
+            VertexWritePayload::Any(Box::new(val))
+        }
+    }
+
+    #[inline]
+    fn decode_payload(payload: &VertexWritePayload) -> Self::Value {
+        match payload {
+            VertexWritePayload::V3F64(v) => *(v as &dyn Any)
+                .downcast_ref::<Option<Vertex3<T>>>()
+                .expect("mismatched f64 Vertex3 payload"),
+            VertexWritePayload::V3F32(v) => *(v as &dyn Any)
+                .downcast_ref::<Option<Vertex3<T>>>()
+                .expect("mismatched f32 Vertex3 payload"),
+            VertexWritePayload::Any(boxed) => *boxed
+                .downcast_ref::<Option<Vertex3<T>>>()
+                .expect("mismatched generic Vertex3 payload"),
+            _ => unreachable!("mismatched VertexWritePayload for Vertex3 slot"),
+        }
+    }
+
+    #[inline]
+    fn take_payload(payload: VertexWritePayload) -> Self::Value {
+        match payload {
+            VertexWritePayload::V3F64(v) => *(&v as &dyn Any)
+                .downcast_ref::<Option<Vertex3<T>>>()
+                .expect("mismatched f64 Vertex3 payload"),
+            VertexWritePayload::V3F32(v) => *(&v as &dyn Any)
+                .downcast_ref::<Option<Vertex3<T>>>()
+                .expect("mismatched f32 Vertex3 payload"),
+            VertexWritePayload::Any(boxed) => *boxed
+                .downcast::<Option<Vertex3<T>>>()
+                .expect("mismatched generic Vertex3 payload"),
+            _ => unreachable!("mismatched VertexWritePayload for Vertex3 slot"),
+        }
     }
 }
 

@@ -7,11 +7,12 @@ use std::any::{Any, type_name};
 use std::fmt::Debug;
 
 use downcast_rs::{Downcast, impl_downcast};
-use rustc_hash::FxHashMap;
 
 use crate::attributes::AttributeError;
 use crate::cmap::{DartIdType, OrbitPolicy};
-use crate::stm::{AttrWriteLog, StmClosureResult, Transaction, TransactionClosureResult};
+use crate::stm::{
+    AttrReadMap, AttrWriteLog, StmClosureResult, Timestamp, Transaction, TransactionClosureResult,
+};
 
 /// # Generic attribute trait
 ///
@@ -105,6 +106,10 @@ pub trait AttributeUpdate: Sized + Send + Sync + Clone + Copy {
 /// [UG]: https://lihpc-computational-geometry.github.io/honeycomb/user-guide/usage/attributes.html
 pub trait AttributeBind: Debug + Sized + Any {
     /// Storage type used for the attribute.
+    ///
+    /// Use [`AttrSparseVec<Self>`][crate::attributes::AttrSparseVec]. Manual/user-defined
+    /// attribute storages are sealed due to internal STM integration and will be removed in a
+    /// future release.
     type StorageType: AttributeStorage<Self>;
 
     /// Identifier type of the entity the attribute is bound to.
@@ -115,11 +120,35 @@ pub trait AttributeBind: Debug + Sized + Any {
     const BIND_POLICY: OrbitPolicy;
 }
 
+/// Crate-internal SSER+ batch lifecycle hooks for attribute storages.
+///
+/// This supertrait seals [`UnknownAttributeStorage`] against external implementations:
+/// attribute storage slots are managed directly by the internal STM engine, and support
+/// for manual/user-defined attribute storages is scheduled for removal.
+pub(crate) trait UnknownAttributeStorageStm {
+    /// Validate all logged read timestamps for this attribute storage against current
+    /// slot metadata and its buffered write map.
+    fn validate_reads(&self, reads: &AttrReadMap, writes: &dyn AttrWriteLog) -> bool;
+
+    /// Downcast `writes` once to this storage's typed write map and commit every buffered
+    /// slot, releasing its SSER+ write lock with `commit_ts`.
+    fn commit_writes(&self, writes: &mut dyn AttrWriteLog, commit_ts: Timestamp);
+
+    /// Downcast `writes` once to this storage's typed write map and release every held
+    /// SSER+ write lock, restoring each slot's previous timestamp.
+    fn unlock_writes(&self, writes: &mut dyn AttrWriteLog, tx_id: u64);
+}
+
 /// # Generic attribute storage trait
 ///
 /// This trait defines attribute-agnostic functions & methods. The documentation describes the
 /// expected behavior of each item. “ID” and “index” are used interchangeably.
-pub trait UnknownAttributeStorage: Any + Debug + Downcast {
+///
+/// > **Note:** This trait is sealed due to internal STM integration. Manual/user-defined
+/// > attribute storage implementations are not supported and will be removed in a future release;
+/// > use [`AttrSparseVec`][crate::attributes::AttrSparseVec] as [`AttributeBind::StorageType`].
+#[allow(private_bounds)]
+pub trait UnknownAttributeStorage: Any + Debug + Downcast + UnknownAttributeStorageStm {
     /// Constructor
     ///
     /// # Arguments
@@ -233,21 +262,6 @@ pub trait UnknownAttributeStorage: Any + Debug + Downcast {
         rhs_out: DartIdType,
         inp: DartIdType,
     ) -> TransactionClosureResult<(), AttributeError>;
-
-    /// Validate all logged read timestamps for this attribute storage against current
-    /// slot metadata and its buffered write map.
-    #[doc(hidden)]
-    fn validate_reads(&self, reads: &FxHashMap<u32, u64>, writes: &dyn AttrWriteLog) -> bool;
-
-    /// Downcast `writes` once to this storage's typed write map and commit every buffered
-    /// slot, releasing its SSER+ write lock with `commit_ts`.
-    #[doc(hidden)]
-    fn commit_writes(&self, writes: &mut dyn AttrWriteLog, commit_ts: u64);
-
-    /// Downcast `writes` once to this storage's typed write map and release every held
-    /// SSER+ write lock, restoring each slot's previous timestamp.
-    #[doc(hidden)]
-    fn unlock_writes(&self, writes: &mut dyn AttrWriteLog, tx_id: u64);
 }
 
 impl_downcast!(UnknownAttributeStorage);
@@ -256,6 +270,10 @@ impl_downcast!(UnknownAttributeStorage);
 ///
 /// This trait defines attribute-specific methods. The documentation describes the expected behavior
 /// of each method. "ID" and "index" are used interchangeably.
+///
+/// > **Note:** Because its supertrait [`UnknownAttributeStorage`] is sealed for internal STM
+/// > integration, manual/user-defined implementations of this trait are not supported and will be
+/// > removed in a future release. Use [`AttrSparseVec`][crate::attributes::AttrSparseVec].
 pub trait AttributeStorage<A: AttributeBind>: UnknownAttributeStorage {
     #[allow(clippy::missing_errors_doc)]
     /// Read the value of an element at a given index.

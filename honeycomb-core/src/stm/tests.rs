@@ -528,11 +528,11 @@ fn concurrent_cmap2_betas_vertices_and_attributes_stress() {
     }
 
     let map = Arc::new(map);
-    let threads: Vec<_> = (0..4)
+    let threads: Vec<_> = (0u64..4)
         .map(|tid| {
             let map = Arc::clone(&map);
             thread::spawn(move || {
-                let mut state = (tid as u64 + 7).wrapping_mul(0x517C_C1B7_2722_0A95);
+                let mut state = (tid + 7).wrapping_mul(0x517C_C1B7_2722_0A95);
                 for _ in 0..500 {
                     state ^= state << 13;
                     state ^= state >> 7;

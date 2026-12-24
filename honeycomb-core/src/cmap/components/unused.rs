@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::stm::{
-    StmClosureResult, Transaction,
+    StmClosureResult, Timestamp, Transaction, UnusedWrite,
     meta::{is_locked, timestamp_of_62},
     slots::TBoolSlot,
 };
@@ -68,8 +68,7 @@ impl UnusedDarts {
     /// Read the unused mark of `dart_id` transactionally.
     pub fn read_tx(&self, t: &mut Transaction, dart_id: DartIdType) -> StmClosureResult<bool> {
         t.debug_assert_owns(std::ptr::from_ref(self) as usize);
-        let slot = &self.0[dart_id as usize];
-        t.read_unused(dart_id, || slot.load_consistent())
+        t.read_unused(dart_id, &self.0[dart_id as usize])
     }
 
     /// Write the unused mark of `dart_id` transactionally.
@@ -80,13 +79,7 @@ impl UnusedDarts {
         val: bool,
     ) -> StmClosureResult<()> {
         t.debug_assert_owns(std::ptr::from_ref(self) as usize);
-        let slot = &self.0[dart_id as usize];
-        t.write_unused(
-            dart_id,
-            val,
-            |tx_id| slot.try_acquire(tx_id),
-            |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
-        )
+        t.write_unused(dart_id, &self.0[dart_id as usize], val)
     }
 
     /// Exchange the unused mark of `dart_id` transactionally, returning the previous value.
@@ -97,21 +90,14 @@ impl UnusedDarts {
         val: bool,
     ) -> StmClosureResult<bool> {
         t.debug_assert_owns(std::ptr::from_ref(self) as usize);
-        let slot = &self.0[dart_id as usize];
-        t.exchange_unused(
-            dart_id,
-            val,
-            || slot.load_locked(),
-            |tx_id| slot.try_acquire(tx_id),
-            |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
-        )
+        t.exchange_unused(dart_id, &self.0[dart_id as usize], val)
     }
 
     #[inline]
     pub(crate) fn validate_reads(
         &self,
-        reads: &FxHashMap<DartIdType, u64>,
-        writes: &FxHashMap<DartIdType, (bool, u64)>,
+        reads: &FxHashMap<DartIdType, Timestamp>,
+        writes: &FxHashMap<DartIdType, UnusedWrite>,
     ) -> bool {
         if reads.is_empty() {
             return true;
@@ -135,8 +121,8 @@ impl UnusedDarts {
     #[inline]
     pub(crate) fn commit_writes(
         &self,
-        writes: &mut FxHashMap<DartIdType, (bool, u64)>,
-        commit_ts: u64,
+        writes: &mut FxHashMap<DartIdType, UnusedWrite>,
+        commit_ts: Timestamp,
     ) {
         for (dart, (val, _)) in writes.drain() {
             self.0[dart as usize].commit_store(val, commit_ts);
@@ -146,7 +132,7 @@ impl UnusedDarts {
     #[inline]
     pub(crate) fn unlock_writes(
         &self,
-        writes: &mut FxHashMap<DartIdType, (bool, u64)>,
+        writes: &mut FxHashMap<DartIdType, UnusedWrite>,
         tx_id: u64,
     ) {
         for (dart, (_, prev_ts)) in writes.drain() {

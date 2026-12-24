@@ -7,8 +7,8 @@ use rustc_hash::FxHashMap;
 
 use crate::cmap::{LinkError, NULL_DART_ID};
 use crate::stm::{
-    StmClosureResult, Transaction, TransactionClosureResult, abort, meta::is_locked,
-    slots::TDartSlot, transaction::unpack_beta_key,
+    BetaKey, BetaWrite, StmClosureResult, Timestamp, Transaction, TransactionClosureResult, abort,
+    meta::is_locked, slots::TDartSlot, transaction::unpack_beta_key,
 };
 
 use super::identifiers::DartIdType;
@@ -72,8 +72,7 @@ impl<const N: usize> BetaFunctions<N> {
         dart_id: DartIdType,
     ) -> StmClosureResult<DartIdType> {
         t.debug_assert_owns(std::ptr::from_ref(self) as usize);
-        let slot = &self[(beta, dart_id)];
-        t.read_beta(beta, dart_id, || slot.load_consistent())
+        t.read_beta(beta, dart_id, &self[(beta, dart_id)])
     }
 
     /// Write beta image `beta(dart_id) = val` transactionally.
@@ -85,14 +84,7 @@ impl<const N: usize> BetaFunctions<N> {
         val: DartIdType,
     ) -> StmClosureResult<()> {
         t.debug_assert_owns(std::ptr::from_ref(self) as usize);
-        let slot = &self[(beta, dart_id)];
-        t.write_beta(
-            beta,
-            dart_id,
-            val,
-            |tx_id| slot.try_acquire(tx_id),
-            |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
-        )
+        t.write_beta(beta, dart_id, &self[(beta, dart_id)], val)
     }
 
     /// Exchange beta image `beta(dart_id)` transactionally, returning the previous value.
@@ -104,22 +96,14 @@ impl<const N: usize> BetaFunctions<N> {
         val: DartIdType,
     ) -> StmClosureResult<DartIdType> {
         t.debug_assert_owns(std::ptr::from_ref(self) as usize);
-        let slot = &self[(beta, dart_id)];
-        t.exchange_beta(
-            beta,
-            dart_id,
-            val,
-            || slot.load_locked(),
-            |tx_id| slot.try_acquire(tx_id),
-            |tx_id, prev_ts| slot.unlock_restore(tx_id, prev_ts),
-        )
+        t.exchange_beta(beta, dart_id, &self[(beta, dart_id)], val)
     }
 
     #[inline]
     pub(crate) fn validate_reads(
         &self,
-        reads: &FxHashMap<u64, u64>,
-        writes: &FxHashMap<u64, (DartIdType, u64)>,
+        reads: &FxHashMap<BetaKey, Timestamp>,
+        writes: &FxHashMap<BetaKey, BetaWrite>,
     ) -> bool {
         if reads.is_empty() {
             return true;
@@ -144,8 +128,8 @@ impl<const N: usize> BetaFunctions<N> {
     #[inline]
     pub(crate) fn commit_writes(
         &self,
-        writes: &mut FxHashMap<u64, (DartIdType, u64)>,
-        commit_ts: u64,
+        writes: &mut FxHashMap<BetaKey, BetaWrite>,
+        commit_ts: Timestamp,
     ) {
         for (key, (val, _)) in writes.drain() {
             let (beta, dart) = unpack_beta_key(key);
@@ -154,7 +138,7 @@ impl<const N: usize> BetaFunctions<N> {
     }
 
     #[inline]
-    pub(crate) fn unlock_writes(&self, writes: &mut FxHashMap<u64, (DartIdType, u64)>, tx_id: u64) {
+    pub(crate) fn unlock_writes(&self, writes: &mut FxHashMap<BetaKey, BetaWrite>, tx_id: u64) {
         for (key, (_, prev_ts)) in writes.drain() {
             let (beta, dart) = unpack_beta_key(key);
             self[(beta, dart)].unlock_restore(tx_id, prev_ts);

@@ -22,6 +22,21 @@ pub enum OrbitPolicy {
     Custom(&'static [u8]),
 }
 
+impl OrbitPolicy {
+    /// Map an orbit policy to its storage bucket index in `AttrStorageManager`
+    /// (`0`=Vertex, `1`=Edge, `2`=Face, `3`=Volume, `4`=Custom).
+    #[inline]
+    pub(crate) const fn bucket(&self) -> u8 {
+        match self {
+            Self::Vertex | Self::VertexLinear => 0,
+            Self::Edge => 1,
+            Self::Face | Self::FaceLinear => 2,
+            Self::Volume | Self::VolumeLinear => 3,
+            Self::Custom(_) => 4,
+        }
+    }
+}
+
 /// Custom fallible `unfold` iterator.
 ///
 /// This doesn't solve usability issues, but it reduces internal boilerplate by

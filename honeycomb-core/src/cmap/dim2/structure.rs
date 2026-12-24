@@ -13,8 +13,8 @@ use crate::cmap::{
 };
 use crate::geometry::CoordsFloat;
 use crate::stm::{
-    MapLogs, SserpTarget, StmClosureResult, Transaction, TransactionClosureResult, abort,
-    atomically, atomically_with_err,
+    MapLogs, SserpTarget, SserpTargetInternal, StmClosureResult, Timestamp, Transaction,
+    TransactionClosureResult, abort, atomically, atomically_with_err,
 };
 
 use super::CMAP2_BETA;
@@ -147,7 +147,7 @@ pub struct CMap2<T: CoordsFloat> {
 unsafe impl<T: CoordsFloat> Send for CMap2<T> {}
 unsafe impl<T: CoordsFloat> Sync for CMap2<T> {}
 
-impl<T: CoordsFloat> SserpTarget for CMap2<T> {
+impl<T: CoordsFloat> SserpTargetInternal for CMap2<T> {
     fn validate_reads(&self, logs: &MapLogs) -> bool {
         self.betas
             .validate_reads(&logs.beta_reads, &logs.beta_writes)
@@ -160,7 +160,7 @@ impl<T: CoordsFloat> SserpTarget for CMap2<T> {
             && (logs.attrs.is_empty() || self.attributes.validate_reads(logs))
     }
 
-    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: u64) {
+    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: Timestamp) {
         if !logs.beta_writes.is_empty() {
             self.betas.commit_writes(&mut logs.beta_writes, commit_ts);
         }
@@ -201,6 +201,8 @@ impl<T: CoordsFloat> SserpTarget for CMap2<T> {
             || self.attributes.owns_component(addr)
     }
 }
+
+impl<T: CoordsFloat> SserpTarget for CMap2<T> {}
 
 /// **Transactional entry points**
 impl<T: CoordsFloat> CMap2<T> {

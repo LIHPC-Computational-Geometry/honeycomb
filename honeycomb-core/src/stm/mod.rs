@@ -39,50 +39,54 @@ pub use primitives::{
 pub use result::{
     StmClosureResult, StmError, TransactionClosureResult, TransactionError, TransactionResult,
 };
-#[doc(hidden)]
-pub use transaction::{AttrTypeLog, AttrWriteLog, MapLogs, TypedAttrWriteLog, VertexWritePayload};
+pub(crate) use transaction::{
+    AttrReadMap, AttrWriteLog, BetaKey, BetaWrite, MapLogs, Timestamp, TypedAttrWriteLog,
+    UnusedWrite, VertexWrite,
+};
 pub use transaction::{Transaction, TransactionControl};
 pub use tvar::TVar;
 
 #[cfg(feature = "profiling")]
 pub use transaction::TransactionTallies;
 
-/// Target data structure bound to an STM [`Transaction`].
-///
-/// Implemented by combinatorial maps ([`CMap2`][crate::cmap::CMap2],
-/// [`CMap3`][crate::cmap::CMap3]), attribute storages, and `()` for standalone
-/// transactional variables not associated with a map.
-pub trait SserpTarget {
+/// Crate-internal batched SSER+ lifecycle hooks for an [`SserpTarget`].
+pub(crate) trait SserpTargetInternal {
     /// Validate all map-owned read sets against current slot metadata in one batched call.
-    #[doc(hidden)]
     fn validate_reads(&self, _logs: &MapLogs) -> bool {
         true
     }
 
     /// Commit all buffered map-owned writes and release their locks with `commit_ts`.
-    #[doc(hidden)]
-    fn commit_writes(&self, _logs: &mut MapLogs, _commit_ts: u64) {}
+    fn commit_writes(&self, _logs: &mut MapLogs, _commit_ts: Timestamp) {}
 
     /// Release all write locks held on map-owned slots, restoring their previous timestamps.
-    #[doc(hidden)]
     fn unlock_writes(&self, _logs: &mut MapLogs, _tx_id: u64) {}
 
     /// Debug-only ownership check guarding against cross-map transaction misuse.
     #[cfg(debug_assertions)]
-    #[doc(hidden)]
     fn owns_component(&self, _addr: usize) -> bool {
         false
     }
 }
 
+/// Target data structure bound to an STM [`Transaction`].
+///
+/// This trait is sealed and implemented internally for combinatorial maps
+/// ([`CMap2`][crate::cmap::CMap2], [`CMap3`][crate::cmap::CMap3]),
+/// [`AttrSparseVec`][crate::attributes::AttrSparseVec], and `()` (for standalone
+/// transactional variables not associated with a map).
+#[allow(private_bounds)]
+pub trait SserpTarget: SserpTargetInternal {}
+
+impl SserpTargetInternal for () {}
 impl SserpTarget for () {}
 
-impl<M: SserpTarget> SserpTarget for &M {
+impl<M: SserpTargetInternal> SserpTargetInternal for &M {
     fn validate_reads(&self, logs: &MapLogs) -> bool {
         (**self).validate_reads(logs)
     }
 
-    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: u64) {
+    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: Timestamp) {
         (**self).commit_writes(logs, commit_ts);
     }
 
@@ -96,12 +100,14 @@ impl<M: SserpTarget> SserpTarget for &M {
     }
 }
 
-impl<M: SserpTarget> SserpTarget for &mut M {
+impl<M: SserpTarget> SserpTarget for &M {}
+
+impl<M: SserpTargetInternal> SserpTargetInternal for &mut M {
     fn validate_reads(&self, logs: &MapLogs) -> bool {
         (**self).validate_reads(logs)
     }
 
-    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: u64) {
+    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: Timestamp) {
         (**self).commit_writes(logs, commit_ts);
     }
 
@@ -114,6 +120,8 @@ impl<M: SserpTarget> SserpTarget for &mut M {
         (**self).owns_component(addr)
     }
 }
+
+impl<M: SserpTarget> SserpTarget for &mut M {}
 
 #[macro_export]
 #[doc(hidden)]

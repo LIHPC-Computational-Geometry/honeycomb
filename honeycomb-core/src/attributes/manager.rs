@@ -11,7 +11,12 @@ use crate::attributes::{
     AttributeBind, AttributeError, AttributeStorage, AttributeUpdate, UnknownAttributeStorage,
 };
 use crate::cmap::{DartIdType, OrbitPolicy};
-use crate::stm::{MapLogs, SserpTarget, StmClosureResult, Transaction, TransactionClosureResult};
+#[cfg(test)]
+use crate::stm::SserpTarget;
+use crate::stm::{
+    MapLogs, SserpTargetInternal, StmClosureResult, Timestamp, Transaction,
+    TransactionClosureResult,
+};
 
 // convenience macros
 
@@ -104,16 +109,31 @@ unsafe impl Sync for AttrStorageManager {}
 
 impl AttrStorageManager {
     #[inline]
-    fn get_map_by_bucket(&self, bucket: u8) -> &HashMap<TypeId, Box<dyn UnknownAttributeStorage>> {
+    const fn get_map_by_bucket(
+        &self,
+        bucket: u8,
+    ) -> &HashMap<TypeId, Box<dyn UnknownAttributeStorage>> {
         match bucket {
             0..=3 => &self.icells[bucket as usize],
             4 => &self.others,
-            _ => unreachable!("invalid attribute orbit bucket"),
+            _ => panic!("invalid attribute orbit bucket"),
+        }
+    }
+
+    #[inline]
+    const fn get_map_mut_by_bucket(
+        &mut self,
+        bucket: u8,
+    ) -> &mut HashMap<TypeId, Box<dyn UnknownAttributeStorage>> {
+        match bucket {
+            0..=3 => &mut self.icells[bucket as usize],
+            4 => &mut self.others,
+            _ => panic!("invalid attribute orbit bucket"),
         }
     }
 }
 
-impl SserpTarget for AttrStorageManager {
+impl SserpTargetInternal for AttrStorageManager {
     fn validate_reads(&self, logs: &MapLogs) -> bool {
         for (tid, log) in &logs.attrs {
             if !log.reads.is_empty()
@@ -125,7 +145,7 @@ impl SserpTarget for AttrStorageManager {
         true
     }
 
-    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: u64) {
+    fn commit_writes(&self, logs: &mut MapLogs, commit_ts: Timestamp) {
         for (tid, log) in &mut logs.attrs {
             if !log.writes.is_empty() {
                 self.get_map_by_bucket(log.bucket)[tid].commit_writes(&mut *log.writes, commit_ts);
@@ -153,6 +173,9 @@ impl SserpTarget for AttrStorageManager {
     }
 }
 
+#[cfg(test)]
+impl SserpTarget for AttrStorageManager {}
+
 /// **General methods**
 impl AttrStorageManager {
     #[allow(clippy::needless_pass_by_value)]
@@ -160,13 +183,7 @@ impl AttrStorageManager {
         &self,
         orbit: OrbitPolicy,
     ) -> &HashMap<TypeId, Box<dyn UnknownAttributeStorage>> {
-        match orbit {
-            OrbitPolicy::Vertex | OrbitPolicy::VertexLinear => &self.icells[0],
-            OrbitPolicy::Edge => &self.icells[1],
-            OrbitPolicy::Face | OrbitPolicy::FaceLinear => &self.icells[2],
-            OrbitPolicy::Volume | OrbitPolicy::VolumeLinear => &self.icells[3],
-            OrbitPolicy::Custom(_) => &self.others,
-        }
+        self.get_map_by_bucket(orbit.bucket())
     }
 
     #[allow(clippy::needless_pass_by_value)]
@@ -174,13 +191,7 @@ impl AttrStorageManager {
         &mut self,
         orbit: OrbitPolicy,
     ) -> &mut HashMap<TypeId, Box<dyn UnknownAttributeStorage>> {
-        match orbit {
-            OrbitPolicy::Vertex | OrbitPolicy::VertexLinear => &mut self.icells[0],
-            OrbitPolicy::Edge => &mut self.icells[1],
-            OrbitPolicy::Face | OrbitPolicy::FaceLinear => &mut self.icells[2],
-            OrbitPolicy::Volume | OrbitPolicy::VolumeLinear => &mut self.icells[3],
-            OrbitPolicy::Custom(_) => &mut self.others,
-        }
+        self.get_map_mut_by_bucket(orbit.bucket())
     }
 
     // attribute-agnostic

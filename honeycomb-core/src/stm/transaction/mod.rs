@@ -7,16 +7,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustc_hash::FxHashMap;
 
+use crate::attributes::{AttributeBind, AttributeUpdate};
 use crate::cmap::{DartIdType, VertexIdType};
 use crate::geometry::{Vertex2, Vertex3};
 
-use super::SserpTarget;
 use super::meta::{MAX_TIMESTAMP, is_locked, timestamp_of};
 use super::primitives::{PrimControlBlock, TransactionalVar};
 use super::result::{
     StmClosureResult, StmError, TransactionClosureResult, TransactionError, TransactionResult,
 };
+use super::slots::{TAttr, TBoolSlot, TDartSlot, VertexSlot};
 use super::tvar::{ArcAny, GenericControlBlock};
+use super::{SserpTarget, SserpTargetInternal};
 
 static NEXT_TX_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -33,8 +35,8 @@ fn alloc_tx_id() -> u64 {
 static DUMMY_TARGET: () = ();
 
 #[inline]
-fn dummy_target_ptr() -> *const dyn SserpTarget {
-    std::ptr::from_ref::<dyn SserpTarget>(&DUMMY_TARGET)
+fn dummy_target_ptr() -> *const dyn SserpTargetInternal {
+    std::ptr::from_ref::<dyn SserpTargetInternal>(&DUMMY_TARGET)
 }
 
 thread_local! {
@@ -42,12 +44,11 @@ thread_local! {
 }
 
 const MAX_RETAINED_CAPACITY: usize = 4096;
-const SHRUNK_CAPACITY: usize = 256;
 
 #[inline]
 fn shrink_map_if_oversized<K: Eq + std::hash::Hash, V>(map: &mut FxHashMap<K, V>) {
     if map.capacity() > MAX_RETAINED_CAPACITY {
-        map.shrink_to(SHRUNK_CAPACITY);
+        map.shrink_to(MAX_RETAINED_CAPACITY);
     }
 }
 
@@ -59,14 +60,15 @@ struct TlsTxGuard<'a> {
 
 impl<'a> TlsTxGuard<'a> {
     #[inline]
-    fn acquire<'t>(cell: &'a RefCell<Transaction>, target: &'t dyn SserpTarget) -> Self {
+    fn acquire<'t>(cell: &'a RefCell<Transaction>, target: &'t dyn SserpTargetInternal) -> Self {
         let mut tx = cell.try_borrow_mut().expect("STM: Nested Transaction");
-        let raw: *const (dyn SserpTarget + 't) = std::ptr::from_ref(target);
+        let raw: *const (dyn SserpTargetInternal + 't) = std::ptr::from_ref(target);
         // SAFETY: `TlsTxGuard` is dropped before `run_loop` returns (including on panic
         // unwind), and `Drop` clears all locks and resets `tx.target` to `DUMMY_TARGET`
         // before `target` goes out of scope.
         #[allow(clippy::transmute_ptr_to_ptr, clippy::missing_transmute_annotations)]
-        let target_ptr: *const (dyn SserpTarget + 'static) = unsafe { std::mem::transmute(raw) };
+        let target_ptr: *const (dyn SserpTargetInternal + 'static) =
+            unsafe { std::mem::transmute(raw) };
         tx.target = target_ptr;
         tx.clock = 0;
         #[cfg(feature = "profiling")]
@@ -146,6 +148,7 @@ impl std::iter::Sum for TransactionTallies {
 /// during execution (converted to [`TransactionTallies`] only when finished).
 #[cfg(feature = "profiling")]
 #[derive(Debug, Default)]
+#[allow(clippy::struct_field_names)]
 struct RawTallies {
     n_attempts: usize,
     n_retry: usize,
@@ -158,7 +161,7 @@ struct RawTallies {
 
 #[cfg(feature = "profiling")]
 impl RawTallies {
-    fn into_atomic(&self) -> TransactionTallies {
+    fn to_atomic(&self) -> TransactionTallies {
         use std::sync::atomic::AtomicUsize;
 
         TransactionTallies {
@@ -216,23 +219,42 @@ fn contention_backoff(failures: u32, tx_id: u64) {
 
 // -- Typed SSER+ sub-logs
 
+/// SSER+ version timestamp (and per-transaction snapshot clock value).
+pub(crate) type Timestamp = u64;
+/// Packed `(beta_idx, dart_id)` key in beta sub-logs.
+pub(crate) type BetaKey = u64;
+/// Buffered beta write entry: `(new_dart, prev_timestamp)`.
+pub(crate) type BetaWrite = (DartIdType, Timestamp);
+/// Buffered unused-dart write entry: `(new_flag, prev_timestamp)`.
+pub(crate) type UnusedWrite = (bool, Timestamp);
+/// Buffered vertex write entry: `(new_payload, prev_timestamp)`.
+pub(crate) type VertexWrite = (VertexWritePayload, Timestamp);
+/// Per-attribute read-set map: `cell_slot_id -> read_timestamp`.
+pub(crate) type AttrReadMap = FxHashMap<u32, Timestamp>;
+/// Buffered attribute write entry: `(new_value, prev_timestamp)`.
+pub(crate) type AttrWrite<A> = (Option<A>, Timestamp);
+
+type PrimRead = (Timestamp, Arc<PrimControlBlock>);
+type PrimWrite = (u64, Timestamp, Arc<PrimControlBlock>);
+type GenericRead = (Timestamp, Arc<GenericControlBlock>);
+type GenericWrite = (ArcAny, Timestamp, Arc<GenericControlBlock>);
+
 /// Pack `(beta_idx, dart_id)` into a compact `u64` map key.
 #[inline]
-pub(crate) const fn pack_beta_key(beta: u8, dart: DartIdType) -> u64 {
+pub(crate) const fn pack_beta_key(beta: u8, dart: DartIdType) -> BetaKey {
     ((beta as u64) << 32) | (dart as u64)
 }
 
 /// Unpack a packed beta key into `(beta_idx, dart_id)`.
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
-pub(crate) const fn unpack_beta_key(key: u64) -> (u8, DartIdType) {
+pub(crate) const fn unpack_beta_key(key: BetaKey) -> (u8, DartIdType) {
     ((key >> 32) as u8, key as DartIdType)
 }
 
 /// Owned vertex write payload isolated to the vertex write sub-log so beta and unused
 /// sub-logs never pay for vertex payload size.
-#[doc(hidden)]
-pub enum VertexWritePayload {
+pub(crate) enum VertexWritePayload {
     /// Buffered 2D `f32` vertex (inline, zero heap allocation).
     V2F32(Option<Vertex2<f32>>),
     /// Buffered 2D `f64` vertex (inline, zero heap allocation).
@@ -249,8 +271,7 @@ pub enum VertexWritePayload {
 ///
 /// Allocated at most once per distinct attribute [`TypeId`] touched by a transaction,
 /// eliminating per-write `Box<dyn Any>` allocations and per-slot downcasts.
-#[doc(hidden)]
-pub trait AttrWriteLog {
+pub(crate) trait AttrWriteLog {
     /// Returns `true` if no writes are buffered for this attribute type.
     fn is_empty(&self) -> bool;
 
@@ -265,10 +286,9 @@ pub trait AttrWriteLog {
 }
 
 /// Concrete unboxed write log for a single generic attribute type `A`.
-#[doc(hidden)]
-pub struct TypedAttrWriteLog<A: Copy + Send + Sync + 'static> {
+pub(crate) struct TypedAttrWriteLog<A: Copy + Send + Sync + 'static> {
     /// Buffered writes keyed by cell slot index: `slot_id -> (new_value, prev_timestamp)`.
-    pub(crate) entries: FxHashMap<u32, (Option<A>, u64)>,
+    pub(crate) entries: FxHashMap<u32, AttrWrite<A>>,
 }
 
 impl<A: Copy + Send + Sync + 'static> Default for TypedAttrWriteLog<A> {
@@ -287,9 +307,7 @@ impl<A: Copy + Send + Sync + 'static> AttrWriteLog for TypedAttrWriteLog<A> {
 
     #[inline]
     fn shrink_if_oversized(&mut self) {
-        if self.entries.capacity() > 4096 {
-            self.entries.shrink_to(256);
-        }
+        shrink_map_if_oversized(&mut self.entries);
     }
 
     #[inline]
@@ -305,12 +323,11 @@ impl<A: Copy + Send + Sync + 'static> AttrWriteLog for TypedAttrWriteLog<A> {
 
 /// Per-attribute-type SSER+ register holding concrete `u32`-keyed reads and an unboxed
 /// per-type write map.
-#[doc(hidden)]
-pub struct AttrTypeLog {
+pub(crate) struct AttrTypeLog {
     /// Orbit bucket index (`0`=Vertex, `1`=Edge, `2`=Face, `3`=Volume, `4`=Custom).
     pub(crate) bucket: u8,
     /// Read timestamps keyed directly by cell slot `u32`.
-    pub(crate) reads: FxHashMap<u32, u64>,
+    pub(crate) reads: AttrReadMap,
     /// Unboxed concrete [`TypedAttrWriteLog<A>`] allocated once per attribute type.
     pub(crate) writes: Box<dyn AttrWriteLog>,
 }
@@ -344,21 +361,20 @@ impl AttrTypeLog {
 }
 
 /// Compact typed SSER+ registers for combinatorial map components.
-#[doc(hidden)]
 #[derive(Default)]
-pub struct MapLogs {
+pub(crate) struct MapLogs {
     /// Beta read timestamps keyed by packed `(beta, dart)`.
-    pub(crate) beta_reads: FxHashMap<u64, u64>,
+    pub(crate) beta_reads: FxHashMap<BetaKey, Timestamp>,
     /// Beta buffered writes: `packed(beta, dart) -> (new_dart, prev_ts)`.
-    pub(crate) beta_writes: FxHashMap<u64, (DartIdType, u64)>,
+    pub(crate) beta_writes: FxHashMap<BetaKey, BetaWrite>,
     /// Unused-dart read timestamps keyed by `dart_id`.
-    pub(crate) unused_reads: FxHashMap<DartIdType, u64>,
+    pub(crate) unused_reads: FxHashMap<DartIdType, Timestamp>,
     /// Unused-dart buffered writes: `dart_id -> (new_flag, prev_ts)`.
-    pub(crate) unused_writes: FxHashMap<DartIdType, (bool, u64)>,
+    pub(crate) unused_writes: FxHashMap<DartIdType, UnusedWrite>,
     /// Vertex read timestamps keyed by `vertex_id`.
-    pub(crate) vertex_reads: FxHashMap<VertexIdType, u64>,
+    pub(crate) vertex_reads: FxHashMap<VertexIdType, Timestamp>,
     /// Vertex buffered writes: `vertex_id -> (payload, prev_ts)`.
-    pub(crate) vertex_writes: FxHashMap<VertexIdType, (VertexWritePayload, u64)>,
+    pub(crate) vertex_writes: FxHashMap<VertexIdType, VertexWrite>,
     /// Per-attribute-type logs keyed by attribute [`TypeId`].
     pub(crate) attrs: FxHashMap<TypeId, AttrTypeLog>,
 }
@@ -414,15 +430,15 @@ impl MapLogs {
 /// variants) scoped to an [`SserpTarget`] reference that outlives the transaction.
 pub struct Transaction {
     id: u64,
-    clock: u64,
+    clock: Timestamp,
     /// Non-owning pointer to the active [`SserpTarget`], valid strictly for the duration
     /// of the enclosing `Transaction::with*` call (including `Drop`).
-    target: *const dyn SserpTarget,
+    target: *const dyn SserpTargetInternal,
     map_logs: MapLogs,
-    prim_reads: FxHashMap<usize, (u64, Arc<PrimControlBlock>)>,
-    prim_writes: FxHashMap<usize, (u64, u64, Arc<PrimControlBlock>)>,
-    generic_reads: FxHashMap<usize, (u64, Arc<GenericControlBlock>)>,
-    generic_writes: FxHashMap<usize, (ArcAny, u64, Arc<GenericControlBlock>)>,
+    prim_reads: FxHashMap<usize, PrimRead>,
+    prim_writes: FxHashMap<usize, PrimWrite>,
+    generic_reads: FxHashMap<usize, GenericRead>,
+    generic_writes: FxHashMap<usize, GenericWrite>,
     #[cfg(feature = "profiling")]
     tallies: RawTallies,
 }
@@ -450,12 +466,13 @@ impl Transaction {
     }
 
     #[cfg(test)]
-    pub(crate) fn new<'a>(target: &'a dyn SserpTarget) -> Self {
+    pub(crate) fn new<'a>(target: &'a dyn SserpTargetInternal) -> Self {
         let id = alloc_tx_id();
-        let raw: *const (dyn SserpTarget + 'a) = std::ptr::from_ref(target);
+        let raw: *const (dyn SserpTargetInternal + 'a) = std::ptr::from_ref(target);
         // SAFETY invariant: `Transaction::new` is test-only and `target` outlives `Self`.
         #[allow(clippy::transmute_ptr_to_ptr, clippy::missing_transmute_annotations)]
-        let target_ptr: *const (dyn SserpTarget + 'static) = unsafe { std::mem::transmute(raw) };
+        let target_ptr: *const (dyn SserpTargetInternal + 'static) =
+            unsafe { std::mem::transmute(raw) };
         Self {
             id,
             clock: 0,
@@ -480,9 +497,10 @@ impl Transaction {
     }
 
     #[inline]
-    fn target(&self) -> &dyn SserpTarget {
-        // SAFETY: `self.target` originates from `&dyn SserpTarget` in `Transaction::new` and
-        // `Transaction` is never returned or moved out of the enclosing `Transaction::with*` frame.
+    fn target(&self) -> &dyn SserpTargetInternal {
+        // SAFETY: `self.target` originates from `&dyn SserpTargetInternal` in
+        // `TlsTxGuard::acquire` / `Transaction::new` and `Transaction` is never returned or
+        // moved out of the enclosing `Transaction::with*` frame.
         unsafe { &*self.target }
     }
 
@@ -568,7 +586,7 @@ impl Transaction {
                         if transaction.commit() {
                             return (
                                 TransactionResult::Validated(t),
-                                transaction.tallies.into_atomic(),
+                                transaction.tallies.to_atomic(),
                             );
                         }
                         transaction.tallies.n_error += 1;
@@ -580,7 +598,7 @@ impl Transaction {
                         transaction.clear();
                         return (
                             TransactionResult::Cancelled(err),
-                            transaction.tallies.into_atomic(),
+                            transaction.tallies.to_atomic(),
                         );
                     }
                     Err(TransactionError::Stm(err)) => {
@@ -589,7 +607,7 @@ impl Transaction {
                         if let TransactionControl::Abort = control(err) {
                             return (
                                 TransactionResult::Abandoned,
-                                transaction.tallies.into_atomic(),
+                                transaction.tallies.to_atomic(),
                             );
                         }
                         match err {
@@ -1012,7 +1030,7 @@ impl Transaction {
         &mut self,
         beta: u8,
         dart: DartIdType,
-        load_consistent: impl FnOnce() -> Option<(DartIdType, u64)>,
+        slot: &TDartSlot,
     ) -> StmClosureResult<DartIdType> {
         #[cfg(feature = "profiling")]
         {
@@ -1028,7 +1046,7 @@ impl Transaction {
             return Ok(val);
         }
 
-        let Some((value, timestamp)) = load_consistent() else {
+        let Some((value, timestamp)) = slot.load_consistent() else {
             return Err(StmError::Failure);
         };
 
@@ -1056,9 +1074,8 @@ impl Transaction {
         &mut self,
         beta: u8,
         dart: DartIdType,
+        slot: &TDartSlot,
         val: DartIdType,
-        try_acquire: impl FnOnce(u64) -> Option<u64>,
-        unlock_restore: impl FnOnce(u64, u64),
     ) -> StmClosureResult<()> {
         #[cfg(feature = "profiling")]
         {
@@ -1071,19 +1088,19 @@ impl Transaction {
             return Ok(());
         }
 
-        let Some(prev_ts) = try_acquire(self.id) else {
+        let Some(prev_ts) = slot.try_acquire(self.id) else {
             return Err(StmError::Failure);
         };
 
         if let Some(&read_ts) = self.map_logs.beta_reads.get(&key)
             && read_ts != prev_ts
         {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
         if prev_ts > self.clock && !self.extend(prev_ts) {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
@@ -1096,10 +1113,8 @@ impl Transaction {
         &mut self,
         beta: u8,
         dart: DartIdType,
+        slot: &TDartSlot,
         val: DartIdType,
-        load_locked: impl FnOnce() -> DartIdType,
-        try_acquire: impl FnOnce(u64) -> Option<u64>,
-        unlock_restore: impl FnOnce(u64, u64),
     ) -> StmClosureResult<DartIdType> {
         #[cfg(feature = "profiling")]
         {
@@ -1111,21 +1126,21 @@ impl Transaction {
             return Ok(std::mem::replace(slot_val, val));
         }
 
-        let Some(prev_ts) = try_acquire(self.id) else {
+        let Some(prev_ts) = slot.try_acquire(self.id) else {
             return Err(StmError::Failure);
         };
 
-        let old = load_locked();
+        let old = slot.load_locked();
 
         if let Some(&read_ts) = self.map_logs.beta_reads.get(&key)
             && read_ts != prev_ts
         {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
         if prev_ts > self.clock && !self.extend(prev_ts) {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
@@ -1137,7 +1152,7 @@ impl Transaction {
     pub(crate) fn read_unused(
         &mut self,
         dart: DartIdType,
-        load_consistent: impl FnOnce() -> Option<(bool, u64)>,
+        slot: &TBoolSlot,
     ) -> StmClosureResult<bool> {
         #[cfg(feature = "profiling")]
         {
@@ -1152,7 +1167,7 @@ impl Transaction {
             return Ok(val);
         }
 
-        let Some((value, timestamp)) = load_consistent() else {
+        let Some((value, timestamp)) = slot.load_consistent() else {
             return Err(StmError::Failure);
         };
 
@@ -1179,9 +1194,8 @@ impl Transaction {
     pub(crate) fn write_unused(
         &mut self,
         dart: DartIdType,
+        slot: &TBoolSlot,
         val: bool,
-        try_acquire: impl FnOnce(u64) -> Option<u64>,
-        unlock_restore: impl FnOnce(u64, u64),
     ) -> StmClosureResult<()> {
         #[cfg(feature = "profiling")]
         {
@@ -1193,19 +1207,19 @@ impl Transaction {
             return Ok(());
         }
 
-        let Some(prev_ts) = try_acquire(self.id) else {
+        let Some(prev_ts) = slot.try_acquire(self.id) else {
             return Err(StmError::Failure);
         };
 
         if let Some(&read_ts) = self.map_logs.unused_reads.get(&dart)
             && read_ts != prev_ts
         {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
         if prev_ts > self.clock && !self.extend(prev_ts) {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
@@ -1217,10 +1231,8 @@ impl Transaction {
     pub(crate) fn exchange_unused(
         &mut self,
         dart: DartIdType,
+        slot: &TBoolSlot,
         val: bool,
-        load_locked: impl FnOnce() -> bool,
-        try_acquire: impl FnOnce(u64) -> Option<u64>,
-        unlock_restore: impl FnOnce(u64, u64),
     ) -> StmClosureResult<bool> {
         #[cfg(feature = "profiling")]
         {
@@ -1231,21 +1243,21 @@ impl Transaction {
             return Ok(std::mem::replace(slot_val, val));
         }
 
-        let Some(prev_ts) = try_acquire(self.id) else {
+        let Some(prev_ts) = slot.try_acquire(self.id) else {
             return Err(StmError::Failure);
         };
 
-        let old = load_locked();
+        let old = slot.load_locked();
 
         if let Some(&read_ts) = self.map_logs.unused_reads.get(&dart)
             && read_ts != prev_ts
         {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
         if prev_ts > self.clock && !self.extend(prev_ts) {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
@@ -1254,12 +1266,11 @@ impl Transaction {
     }
 
     #[inline]
-    pub(crate) fn read_vertex<T>(
+    pub(crate) fn read_vertex<S: VertexSlot>(
         &mut self,
         vid: VertexIdType,
-        load_consistent: impl FnOnce() -> Option<(T, u64)>,
-        decode: impl FnOnce(&VertexWritePayload) -> T,
-    ) -> StmClosureResult<T> {
+        slot: &S,
+    ) -> StmClosureResult<S::Value> {
         #[cfg(feature = "profiling")]
         {
             self.tallies.n_read += 1;
@@ -1270,10 +1281,10 @@ impl Transaction {
             {
                 self.tallies.n_read_after_write += 1;
             }
-            return Ok(decode(payload));
+            return Ok(S::decode_payload(payload));
         }
 
-        let Some((value, timestamp)) = load_consistent() else {
+        let Some((value, timestamp)) = slot.load_consistent() else {
             return Err(StmError::Failure);
         };
 
@@ -1297,36 +1308,36 @@ impl Transaction {
     }
 
     #[inline]
-    pub(crate) fn write_vertex(
+    pub(crate) fn write_vertex<S: VertexSlot>(
         &mut self,
         vid: VertexIdType,
-        payload: VertexWritePayload,
-        try_acquire: impl FnOnce(u64) -> Option<u64>,
-        unlock_restore: impl FnOnce(u64, u64),
+        slot: &S,
+        val: S::Value,
     ) -> StmClosureResult<()> {
         #[cfg(feature = "profiling")]
         {
             self.tallies.n_write += 1;
         }
 
+        let payload = S::encode_payload(val);
         if let Some((slot_payload, _)) = self.map_logs.vertex_writes.get_mut(&vid) {
             *slot_payload = payload;
             return Ok(());
         }
 
-        let Some(prev_ts) = try_acquire(self.id) else {
+        let Some(prev_ts) = slot.try_acquire(self.id) else {
             return Err(StmError::Failure);
         };
 
         if let Some(&read_ts) = self.map_logs.vertex_reads.get(&vid)
             && read_ts != prev_ts
         {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
         if prev_ts > self.clock && !self.extend(prev_ts) {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
@@ -1335,40 +1346,38 @@ impl Transaction {
     }
 
     #[inline]
-    pub(crate) fn exchange_vertex<T>(
+    pub(crate) fn exchange_vertex<S: VertexSlot>(
         &mut self,
         vid: VertexIdType,
-        payload: VertexWritePayload,
-        load_locked: impl FnOnce() -> T,
-        take_old: impl FnOnce(VertexWritePayload) -> T,
-        try_acquire: impl FnOnce(u64) -> Option<u64>,
-        unlock_restore: impl FnOnce(u64, u64),
-    ) -> StmClosureResult<T> {
+        slot: &S,
+        val: S::Value,
+    ) -> StmClosureResult<S::Value> {
         #[cfg(feature = "profiling")]
         {
             self.tallies.n_write += 1;
         }
 
+        let payload = S::encode_payload(val);
         if let Some((slot_payload, _)) = self.map_logs.vertex_writes.get_mut(&vid) {
             let old = std::mem::replace(slot_payload, payload);
-            return Ok(take_old(old));
+            return Ok(S::take_payload(old));
         }
 
-        let Some(prev_ts) = try_acquire(self.id) else {
+        let Some(prev_ts) = slot.try_acquire(self.id) else {
             return Err(StmError::Failure);
         };
 
-        let old = load_locked();
+        let old = slot.load_locked();
 
         if let Some(&read_ts) = self.map_logs.vertex_reads.get(&vid)
             && read_ts != prev_ts
         {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
         if prev_ts > self.clock && !self.extend(prev_ts) {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
@@ -1377,11 +1386,10 @@ impl Transaction {
     }
 
     #[inline]
-    pub(crate) fn read_attr<A: Copy + Send + Sync + 'static>(
+    pub(crate) fn read_attr<A: AttributeBind + AttributeUpdate>(
         &mut self,
-        bucket: u8,
         id: u32,
-        load_consistent: impl FnOnce() -> Option<(Option<A>, u64)>,
+        slot: &TAttr<A>,
     ) -> StmClosureResult<Option<A>> {
         #[cfg(feature = "profiling")]
         {
@@ -1399,7 +1407,7 @@ impl Transaction {
             return Ok(val);
         }
 
-        let Some((value, timestamp)) = load_consistent() else {
+        let Some((value, timestamp)) = slot.load_consistent() else {
             return Err(StmError::Failure);
         };
 
@@ -1423,20 +1431,18 @@ impl Transaction {
         self.map_logs
             .attrs
             .entry(tid)
-            .or_insert_with(|| AttrTypeLog::new::<A>(bucket))
+            .or_insert_with(|| AttrTypeLog::new::<A>(A::BIND_POLICY.bucket()))
             .reads
             .insert(id, timestamp);
         Ok(value)
     }
 
     #[inline]
-    pub(crate) fn write_attr<A: Copy + Send + Sync + 'static>(
+    pub(crate) fn write_attr<A: AttributeBind + AttributeUpdate>(
         &mut self,
-        bucket: u8,
         id: u32,
+        slot: &TAttr<A>,
         val: Option<A>,
-        try_acquire: impl FnOnce(u64) -> Option<u64>,
-        unlock_restore: impl FnOnce(u64, u64),
     ) -> StmClosureResult<()> {
         #[cfg(feature = "profiling")]
         {
@@ -1451,7 +1457,7 @@ impl Transaction {
             return Ok(());
         }
 
-        let Some(prev_ts) = try_acquire(self.id) else {
+        let Some(prev_ts) = slot.try_acquire(self.id) else {
             return Err(StmError::Failure);
         };
 
@@ -1459,19 +1465,19 @@ impl Transaction {
             && let Some(&read_ts) = log.reads.get(&id)
             && read_ts != prev_ts
         {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
         if prev_ts > self.clock && !self.extend(prev_ts) {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
         self.map_logs
             .attrs
             .entry(tid)
-            .or_insert_with(|| AttrTypeLog::new::<A>(bucket))
+            .or_insert_with(|| AttrTypeLog::new::<A>(A::BIND_POLICY.bucket()))
             .typed_writes_mut::<A>()
             .entries
             .insert(id, (val, prev_ts));
@@ -1479,14 +1485,11 @@ impl Transaction {
     }
 
     #[inline]
-    pub(crate) fn exchange_attr<A: Copy + Send + Sync + 'static>(
+    pub(crate) fn exchange_attr<A: AttributeBind + AttributeUpdate>(
         &mut self,
-        bucket: u8,
         id: u32,
+        slot: &TAttr<A>,
         val: Option<A>,
-        load_locked: impl FnOnce() -> Option<A>,
-        try_acquire: impl FnOnce(u64) -> Option<u64>,
-        unlock_restore: impl FnOnce(u64, u64),
     ) -> StmClosureResult<Option<A>> {
         #[cfg(feature = "profiling")]
         {
@@ -1500,29 +1503,29 @@ impl Transaction {
             return Ok(std::mem::replace(slot_val, val));
         }
 
-        let Some(prev_ts) = try_acquire(self.id) else {
+        let Some(prev_ts) = slot.try_acquire(self.id) else {
             return Err(StmError::Failure);
         };
 
-        let old = load_locked();
+        let old = slot.load_locked();
 
         if let Some(log) = self.map_logs.attrs.get(&tid)
             && let Some(&read_ts) = log.reads.get(&id)
             && read_ts != prev_ts
         {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
         if prev_ts > self.clock && !self.extend(prev_ts) {
-            unlock_restore(self.id, prev_ts);
+            slot.unlock_restore(self.id, prev_ts);
             return Err(StmError::Failure);
         }
 
         self.map_logs
             .attrs
             .entry(tid)
-            .or_insert_with(|| AttrTypeLog::new::<A>(bucket))
+            .or_insert_with(|| AttrTypeLog::new::<A>(A::BIND_POLICY.bucket()))
             .typed_writes_mut::<A>()
             .entries
             .insert(id, (val, prev_ts));
@@ -1539,7 +1542,7 @@ impl Transaction {
             || !self.generic_writes.is_empty()
     }
 
-    pub(crate) fn extend(&mut self, timestamp: u64) -> bool {
+    pub(crate) fn extend(&mut self, timestamp: Timestamp) -> bool {
         if self.map_logs.has_reads() && !self.target().validate_reads(&self.map_logs) {
             return false;
         }
