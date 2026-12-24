@@ -38,7 +38,7 @@ honeycomb-apps = { version = "0.12.0", path = "./applications" }
 # common
 anyhow      = "1.0.102"
 cfg-if      = "1"
-itertools   = "0.15.0"
+itertools   = "0.16.0"
 rayon       = "1.12.0"
 rustc-hash  = "2.1.2"
 rustversion = "1.0.18"
@@ -64,7 +64,7 @@ nalgebra          = "0.35.0"
 rand              = "0.10.1"
 regex             = "1.12.3"
 smallvec          = "2.0.0-alpha.12"
-tikv-jemallocator = "0.7.0"
+tikv-jemallocator = "0.8.0"
 
 # render
 bevy             = { version = "0.14.2", default-features = false }
