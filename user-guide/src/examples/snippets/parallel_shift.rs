@@ -45,7 +45,7 @@ fn main() {
             // the transaction will ensure that we do not validate an operation
             // where inputs have changed due to instruction interleaving between threads
             // here, it will retry the transaction until it can be validated
-            atomically(|tx| {
+            atomically(&map, |tx| {
                 let mut new_val = Vertex2::default();
                 for v in neigh {
                     let vertex = map.read_vertex_tx(tx, *v)?.unwrap();

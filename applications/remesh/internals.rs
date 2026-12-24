@@ -61,7 +61,7 @@ pub fn generate_first_mesh<T: CoordsFloat>(
             let anchor = map.remove_attribute::<FaceAnchor>(f);
             // make sure new edges are anchored
             if let Some(a) = anchor {
-                atomically(|t| {
+                atomically(&map, |t| {
                     for &d in &new_darts {
                         map.write_attribute_tx(t, d, EdgeAnchor::from(a))?;
                     }
@@ -69,7 +69,7 @@ pub fn generate_first_mesh<T: CoordsFloat>(
                 });
             }
             while let Err(e) =
-                atomically_with_err(|t| earclip_cell_countercw(t, &map, f, &new_darts))
+                atomically_with_err(&map, |t| earclip_cell_countercw(t, &map, f, &new_darts))
             {
                 match e {
                     TriangulateError::UndefinedFace(_) | TriangulateError::OpFailed(_) => continue,
@@ -84,7 +84,7 @@ pub fn generate_first_mesh<T: CoordsFloat>(
             }
             // make sure new faces are anchored
             if let Some(a) = anchor {
-                atomically(|t| {
+                atomically(&map, |t| {
                     for &d in &new_darts {
                         let fid = map.face_id_tx(t, d)?;
                         map.write_attribute_tx(t, fid, a)?;
@@ -103,7 +103,7 @@ pub fn generate_first_mesh<T: CoordsFloat>(
     );
     debug_assert!(map.par_iter_faces().all(|f| {
         map.orbit(OrbitPolicy::FaceLinear, f).count() == 3
-            && atomically(|t| check_tri_orientation(t, &map, f as DartIdType))
+            && atomically(&map, |t| check_tri_orientation(t, &map, f as DartIdType))
     }));
     debug_assert!(
         map.par_iter_vertices()
@@ -209,7 +209,7 @@ pub fn remesh<T: CoordsFloat>(
         r = 0;
         loop {
             nodes.par_iter().for_each(|(vid, neighbors)| {
-                let _ = atomically_with_err(|t| {
+                let _ = atomically_with_err(&map, |t| {
                     move_vertex_to_average(t, map, *vid, neighbors)?;
                     if !is_orbit_orientation_consistent(t, map, *vid)? {
                         abort("E: resulting geometry is inverted")?;
@@ -228,7 +228,7 @@ pub fn remesh<T: CoordsFloat>(
 
         debug_assert!(
             map.par_iter_faces()
-                .all(|f| { atomically(|t| check_tri_orientation(t, map, f as DartIdType)) })
+                .all(|f| { atomically(&map, |t| check_tri_orientation(t, map, f as DartIdType)) })
         );
 
         // -- get edges to process
@@ -237,7 +237,9 @@ pub fn remesh<T: CoordsFloat>(
             .par_iter_edges()
             .filter_map(|e| {
                 let (l, r) = (e as DartIdType, map.beta::<1>(e as DartIdType));
-                let diff = atomically(|t| compute_diff_to_target(t, map, l, r, target_length));
+                let diff = atomically(&map, |t| {
+                    compute_diff_to_target(t, map, l, r, target_length)
+                });
                 if diff.abs() > target_tolerance {
                     Some((e, diff))
                 } else {
@@ -301,7 +303,7 @@ pub fn remesh<T: CoordsFloat>(
                 };
 
                 if map.is_i_free::<2>(e as DartIdType) {
-                    while let Err(er) = atomically_with_err(|t| {
+                    while let Err(er) = atomically_with_err(&map, |t| {
                         let nds = [d1, d2, d3];
                         for d in nds {
                             map.claim_dart_tx(t, d)?;
@@ -326,7 +328,7 @@ pub fn remesh<T: CoordsFloat>(
                         }
                     }
                 } else {
-                    while let Err(er) = atomically_with_err(|t| {
+                    while let Err(er) = atomically_with_err(&map, |t| {
                         let nds = [d1, d2, d3, d4, d5, d6];
                         for d in nds {
                             map.claim_dart_tx(t, d)?;
@@ -361,7 +363,7 @@ pub fn remesh<T: CoordsFloat>(
         print!(" | {:>19}", short_edges.len());
         instant = Instant::now();
         short_edges.into_par_iter().for_each(|e| {
-            while let Err(er) = atomically_with_err(|t| {
+            while let Err(er) = atomically_with_err(&map, |t| {
                 if map.is_unused_tx(t, e as DartIdType)? {
                     // needed as some operations may remove some edges besides the one processed
                     return Ok(());
@@ -401,7 +403,9 @@ pub fn remesh<T: CoordsFloat>(
         map.par_iter_edges()
             .map(|e| {
                 let (l, r) = (e as DartIdType, map.beta::<1>(e as DartIdType));
-                let diff = atomically(|t| compute_diff_to_target(t, map, l, r, target_length));
+                let diff = atomically(&map, |t| {
+                    compute_diff_to_target(t, map, l, r, target_length)
+                });
                 (e, diff)
             })
             .filter(|(_, diff)| diff.abs() > target_tolerance)
@@ -413,7 +417,7 @@ pub fn remesh<T: CoordsFloat>(
                             && map.read_attribute::<FaceAnchor>(map.face_id(r)).is_some()
                     );
 
-                    if let Err(er) = atomically_with_err(|t| {
+                    if let Err(er) = atomically_with_err(&map, |t| {
                         let (b0l, b0r) = (map.beta_tx::<0>(t, l)?, map.beta_tx::<0>(t, r)?);
                         let new_diff = compute_diff_to_target(t, map, b0l, b0r, target_length)?;
 
@@ -451,7 +455,7 @@ pub fn remesh<T: CoordsFloat>(
 
         debug_assert!(map.par_iter_faces().all(|f| {
             map.orbit(OrbitPolicy::FaceLinear, f).count() == 3
-                && atomically(|t| check_tri_orientation(t, map, f as DartIdType))
+                && atomically(&map, |t| check_tri_orientation(t, map, f as DartIdType))
         }));
 
         n += 1;
@@ -463,7 +467,7 @@ pub fn remesh<T: CoordsFloat>(
 
     debug_assert!(map.par_iter_faces().all(|f| {
         map.orbit(OrbitPolicy::FaceLinear, f).count() == 3
-            && atomically(|t| check_tri_orientation(t, map, f as DartIdType))
+            && atomically(&map, |t| check_tri_orientation(t, map, f as DartIdType))
     }));
 }
 

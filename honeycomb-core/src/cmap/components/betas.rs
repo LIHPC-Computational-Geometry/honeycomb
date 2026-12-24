@@ -3,16 +3,21 @@ use std::ops::{Index, IndexMut};
 #[cfg(feature = "par-internals")]
 use rayon::prelude::*;
 
+use rustc_hash::FxHashMap;
+
 use crate::cmap::{LinkError, NULL_DART_ID};
-use crate::stm::{TVar, Transaction, TransactionClosureResult, abort};
+use crate::stm::{
+    BetaKey, BetaWrite, StmClosureResult, Timestamp, Transaction, TransactionClosureResult, abort,
+    meta::is_locked, slots::TDartSlot, transaction::unpack_beta_key,
+};
 
 use super::identifiers::DartIdType;
 
-/// Beta functions storage.
+/// Beta functions storage backed by flat inline SSER+ [`TDartSlot`]s.
 ///
-/// `N` is the number of beta function stored, including `B0`. This means that, for example,
+/// `N` is the number of beta functions stored, including `B0`. This means that, for example,
 /// a 2-map will have a `BetaFunctions<3>` object field.
-pub struct BetaFunctions<const N: usize>(Vec<[TVar<DartIdType>; N]>);
+pub struct BetaFunctions<const N: usize>(Vec<[TDartSlot; N]>);
 
 #[allow(unused)]
 impl<const N: usize> BetaFunctions<N> {
@@ -21,7 +26,7 @@ impl<const N: usize> BetaFunctions<N> {
     pub fn new(n_darts: usize) -> Self {
         Self(
             (0..n_darts)
-                .map(|_| std::array::from_fn(|_| TVar::new(NULL_DART_ID)))
+                .map(|_| std::array::from_fn(|_| TDartSlot::new(NULL_DART_ID)))
                 .collect(),
         )
     }
@@ -32,7 +37,7 @@ impl<const N: usize> BetaFunctions<N> {
         Self(
             (0..n_darts)
                 .into_par_iter()
-                .map(|_| std::array::from_fn(|_| TVar::new(NULL_DART_ID)))
+                .map(|_| std::array::from_fn(|_| TDartSlot::new(NULL_DART_ID)))
                 .collect(),
         )
     }
@@ -41,7 +46,7 @@ impl<const N: usize> BetaFunctions<N> {
     /// Extend internal storage capacity
     pub fn extend(&mut self, len: usize) {
         self.0
-            .extend((0..len).map(|_| std::array::from_fn(|_| TVar::new(NULL_DART_ID))));
+            .extend((0..len).map(|_| std::array::from_fn(|_| TDartSlot::new(NULL_DART_ID))));
     }
 
     #[cfg(feature = "par-internals")]
@@ -50,7 +55,7 @@ impl<const N: usize> BetaFunctions<N> {
         self.0.par_extend(
             (0..len)
                 .into_par_iter()
-                .map(|_| std::array::from_fn(|_| TVar::new(NULL_DART_ID))),
+                .map(|_| std::array::from_fn(|_| TDartSlot::new(NULL_DART_ID))),
         );
     }
 
@@ -58,10 +63,91 @@ impl<const N: usize> BetaFunctions<N> {
     pub fn capacity(&self) -> usize {
         self.0.capacity()
     }
+
+    /// Read beta image `beta(dart_id)` transactionally.
+    pub fn read_tx(
+        &self,
+        t: &mut Transaction,
+        beta: u8,
+        dart_id: DartIdType,
+    ) -> StmClosureResult<DartIdType> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
+        t.read_beta(beta, dart_id, &self[(beta, dart_id)])
+    }
+
+    /// Write beta image `beta(dart_id) = val` transactionally.
+    pub fn write_tx(
+        &self,
+        t: &mut Transaction,
+        beta: u8,
+        dart_id: DartIdType,
+        val: DartIdType,
+    ) -> StmClosureResult<()> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
+        t.write_beta(beta, dart_id, &self[(beta, dart_id)], val)
+    }
+
+    /// Exchange beta image `beta(dart_id)` transactionally, returning the previous value.
+    pub fn exchange_tx(
+        &self,
+        t: &mut Transaction,
+        beta: u8,
+        dart_id: DartIdType,
+        val: DartIdType,
+    ) -> StmClosureResult<DartIdType> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
+        t.exchange_beta(beta, dart_id, &self[(beta, dart_id)], val)
+    }
+
+    #[inline]
+    pub(crate) fn validate_reads(
+        &self,
+        reads: &FxHashMap<BetaKey, Timestamp>,
+        writes: &FxHashMap<BetaKey, BetaWrite>,
+    ) -> bool {
+        if reads.is_empty() {
+            return true;
+        }
+        let has_writes = !writes.is_empty();
+        for (&key, &read_ts) in reads {
+            if has_writes && let Some(&(_, prev_ts)) = writes.get(&key) {
+                if prev_ts != read_ts {
+                    return false;
+                }
+            } else {
+                let (beta, dart) = unpack_beta_key(key);
+                let word = self[(beta, dart)].load_meta_acquire();
+                if is_locked(word) || TDartSlot::timestamp_of_word(word) != read_ts {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub(crate) fn commit_writes(
+        &self,
+        writes: &mut FxHashMap<BetaKey, BetaWrite>,
+        commit_ts: Timestamp,
+    ) {
+        for (key, (val, _)) in writes.drain() {
+            let (beta, dart) = unpack_beta_key(key);
+            self[(beta, dart)].commit_store(val, commit_ts);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn unlock_writes(&self, writes: &mut FxHashMap<BetaKey, BetaWrite>, tx_id: u64) {
+        for (key, (_, prev_ts)) in writes.drain() {
+            let (beta, dart) = unpack_beta_key(key);
+            self[(beta, dart)].unlock_restore(tx_id, prev_ts);
+        }
+    }
 }
 
 impl<const N: usize> Index<(u8, DartIdType)> for BetaFunctions<N> {
-    type Output = TVar<DartIdType>;
+    type Output = TDartSlot;
 
     fn index(&self, (beta_id, dart_id): (u8, DartIdType)) -> &Self::Output {
         &self.0[dart_id as usize][beta_id as usize]
@@ -74,35 +160,18 @@ impl<const N: usize> IndexMut<(u8, DartIdType)> for BetaFunctions<N> {
     }
 }
 
-// link methods
-
-// unlink methods
+// link / unlink methods
 
 impl<const N: usize> BetaFunctions<N> {
     /// 1-link operation.
-    ///
-    ///
-    /// This operation corresponds to linking two darts via the *β<sub>1</sub>* function. Unlike
-    /// its sewing counterpart, this method does not contain any code to update the attributes or
-    /// geometrical data of the affected cell(s). The *β<sub>0</sub>* function is also updated.
-    ///
-    /// # Arguments
-    ///
-    /// - `ld: DartIdentifier` -- ID of the first dart to be linked.
-    /// - `rd: DartIdentifier` -- ID of the second dart to be linked.
-    ///
-    /// # Panics
-    ///
-    /// This method may panic if `ld` isn't 1-free or `rd` isn't 0-free.
-    ///
     pub fn one_link_core(
         &self,
         t: &mut Transaction,
         ld: DartIdType,
         rd: DartIdType,
     ) -> TransactionClosureResult<(), LinkError> {
-        let b1ld = self[(1, ld)].exchange(t, rd)?;
-        let b0rd = self[(0, rd)].exchange(t, ld)?;
+        let b1ld = self.exchange_tx(t, 1, ld, rd)?;
+        let b0rd = self.exchange_tx(t, 0, rd, ld)?;
 
         if b1ld != NULL_DART_ID {
             return abort(LinkError::NonFreeBase(1, ld, rd));
@@ -115,27 +184,14 @@ impl<const N: usize> BetaFunctions<N> {
     }
 
     /// 2-link operation.
-    ///
-    /// This operation corresponds to linking two darts via the *β<sub>2</sub>* function. Unlike
-    /// its sewing counterpart, this method does not contain any code to update the attributes or
-    /// geometrical data of the affected cell(s).
-    ///
-    /// # Arguments
-    ///
-    /// - `ld: DartIdentifier` -- ID of the first dart to be linked.
-    /// - `rd: DartIdentifier` -- ID of the second dart to be linked.
-    ///
-    /// # Panics
-    ///
-    /// This method may panic if one of `ld` or `rd` isn't 2-free.
     pub fn two_link_core(
         &self,
         t: &mut Transaction,
         ld: DartIdType,
         rd: DartIdType,
     ) -> TransactionClosureResult<(), LinkError> {
-        let b2ld = self[(2, ld)].exchange(t, rd)?;
-        let b2rd = self[(2, rd)].exchange(t, ld)?;
+        let b2ld = self.exchange_tx(t, 2, ld, rd)?;
+        let b2rd = self.exchange_tx(t, 2, rd, ld)?;
 
         if b2ld != NULL_DART_ID {
             return abort(LinkError::NonFreeBase(2, ld, rd));
@@ -147,14 +203,15 @@ impl<const N: usize> BetaFunctions<N> {
         Ok(())
     }
 
+    /// 3-link operation.
     pub fn three_link_core(
         &self,
         t: &mut Transaction,
         ld: DartIdType,
         rd: DartIdType,
     ) -> TransactionClosureResult<(), LinkError> {
-        let b3ld = self[(3, ld)].exchange(t, rd)?;
-        let b3rd = self[(3, rd)].exchange(t, ld)?;
+        let b3ld = self.exchange_tx(t, 3, ld, rd)?;
+        let b3rd = self.exchange_tx(t, 3, rd, ld)?;
 
         if b3ld != NULL_DART_ID {
             return abort(LinkError::NonFreeBase(3, ld, rd));
@@ -167,74 +224,44 @@ impl<const N: usize> BetaFunctions<N> {
     }
 
     /// 1-unlink operation.
-    ///
-    /// This operation corresponds to unlinking two darts that are linked via the *β<sub>1</sub>*
-    /// function. Unlike its sewing counterpart, this method does not contain any code to update
-    /// the attributes or geometrical data of the affected cell(s). The *β<sub>0</sub>* function is
-    /// also updated.
-    ///
-    /// # Arguments
-    ///
-    /// - `ld: DartIdentifier` -- ID of the dart to unlink.
-    ///
-    /// # Panics
-    ///
-    /// This method may panic if one of `ld` is already 1-free.
     pub fn one_unlink_core(
         &self,
         t: &mut Transaction,
         ld: DartIdType,
     ) -> TransactionClosureResult<DartIdType, LinkError> {
-        // set beta_1(lhs_dart) to NullDart
-        let rd = self[(1, ld)].exchange(t, NULL_DART_ID)?;
+        let rd = self.exchange_tx(t, 1, ld, NULL_DART_ID)?;
         if rd == NULL_DART_ID {
             return abort(LinkError::AlreadyFree(1, ld));
         }
-        // set beta_0(rhs_dart) to NullDart
-        self[(0, rd)].write(t, NULL_DART_ID)?;
+        self.write_tx(t, 0, rd, NULL_DART_ID)?;
         Ok(rd)
     }
 
     /// 2-unlink operation.
-    ///
-    /// This operation corresponds to unlinking two darts that are linked via the *β<sub>2</sub>*
-    /// function. Unlike its sewing counterpart, this method does not contain any code to update
-    /// the attributes or geometrical data of the affected cell(s).
-    ///
-    /// # Arguments
-    ///
-    /// - `ld: DartIdentifier` -- ID of the dart to unlink.
-    ///
-    /// # Panics
-    ///
-    /// This method may panic if one of `ld` is already 2-free.
     pub fn two_unlink_core(
         &self,
         t: &mut Transaction,
         ld: DartIdType,
     ) -> TransactionClosureResult<DartIdType, LinkError> {
-        // set beta_2(dart) to NullDart
-        let rd = self[(2, ld)].exchange(t, NULL_DART_ID)?;
+        let rd = self.exchange_tx(t, 2, ld, NULL_DART_ID)?;
         if rd == NULL_DART_ID {
             return abort(LinkError::AlreadyFree(2, ld));
         }
-        // set beta_2(beta_2(dart)) to NullDart
-        self[(2, rd)].write(t, NULL_DART_ID)?;
+        self.write_tx(t, 2, rd, NULL_DART_ID)?;
         Ok(rd)
     }
 
+    /// 3-unlink operation.
     pub fn three_unlink_core(
         &self,
         t: &mut Transaction,
         ld: DartIdType,
     ) -> TransactionClosureResult<DartIdType, LinkError> {
-        // set beta_3(lhs_dart) to NullDart
-        let rd = self[(3, ld)].exchange(t, NULL_DART_ID)?;
+        let rd = self.exchange_tx(t, 3, ld, NULL_DART_ID)?;
         if rd == NULL_DART_ID {
             return abort(LinkError::AlreadyFree(3, ld));
         }
-        // set beta_3(rhs_dart) to NullDart
-        self[(3, rd)].write(t, NULL_DART_ID)?;
+        self.write_tx(t, 3, rd, NULL_DART_ID)?;
         Ok(rd)
     }
 }

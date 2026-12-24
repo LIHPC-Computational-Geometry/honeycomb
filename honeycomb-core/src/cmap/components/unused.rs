@@ -6,19 +6,25 @@ use std::{
 #[cfg(feature = "par-internals")]
 use rayon::prelude::*;
 
-use crate::stm::TVar;
+use rustc_hash::FxHashMap;
+
+use crate::stm::{
+    StmClosureResult, Timestamp, Transaction, UnusedWrite,
+    meta::{is_locked, timestamp_of_62},
+    slots::TBoolSlot,
+};
 
 use super::identifiers::DartIdType;
 
-/// Unused dart tracking structure.
-pub struct UnusedDarts(Vec<TVar<bool>>);
+/// Unused dart tracking structure backed by flat inline SSER+ [`TBoolSlot`]s.
+pub struct UnusedDarts(Vec<TBoolSlot>);
 
 #[allow(unused)]
 impl UnusedDarts {
     #[cfg(not(feature = "par-internals"))]
     /// Constructor
     pub fn new(n_darts: usize) -> Self {
-        Self((0..n_darts).map(|_| TVar::new(false)).collect())
+        Self((0..n_darts).map(|_| TBoolSlot::new(false)).collect())
     }
 
     #[cfg(feature = "par-internals")]
@@ -27,7 +33,7 @@ impl UnusedDarts {
         Self(
             (0..n_darts)
                 .into_par_iter()
-                .map(|_| TVar::new(false))
+                .map(|_| TBoolSlot::new(false))
                 .collect(),
         )
     }
@@ -35,14 +41,14 @@ impl UnusedDarts {
     #[cfg(not(feature = "par-internals"))]
     /// Extend internal storage capacity
     pub fn extend_with(&mut self, len: usize, val: bool) {
-        self.0.extend((0..len).map(|_| TVar::new(val)));
+        self.0.extend((0..len).map(|_| TBoolSlot::new(val)));
     }
 
     #[cfg(feature = "par-internals")]
     /// Extend internal storage capacity
     pub fn extend_with(&mut self, len: usize, val: bool) {
         self.0
-            .par_extend((0..len).into_par_iter().map(|_| TVar::new(val)));
+            .par_extend((0..len).into_par_iter().map(|_| TBoolSlot::new(val)));
     }
 
     /// Return internal storage length
@@ -50,18 +56,93 @@ impl UnusedDarts {
         self.0.len()
     }
 
-    pub fn iter(&self) -> Iter<'_, TVar<bool>> {
+    pub fn iter(&self) -> Iter<'_, TBoolSlot> {
         self.0.iter()
     }
 
     #[cfg(feature = "par-internals")]
-    pub fn par_iter(&self) -> rayon::slice::Iter<'_, TVar<bool>> {
+    pub fn par_iter(&self) -> rayon::slice::Iter<'_, TBoolSlot> {
         self.0.par_iter()
+    }
+
+    /// Read the unused mark of `dart_id` transactionally.
+    pub fn read_tx(&self, t: &mut Transaction, dart_id: DartIdType) -> StmClosureResult<bool> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
+        t.read_unused(dart_id, &self.0[dart_id as usize])
+    }
+
+    /// Write the unused mark of `dart_id` transactionally.
+    pub fn write_tx(
+        &self,
+        t: &mut Transaction,
+        dart_id: DartIdType,
+        val: bool,
+    ) -> StmClosureResult<()> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
+        t.write_unused(dart_id, &self.0[dart_id as usize], val)
+    }
+
+    /// Exchange the unused mark of `dart_id` transactionally, returning the previous value.
+    pub fn exchange_tx(
+        &self,
+        t: &mut Transaction,
+        dart_id: DartIdType,
+        val: bool,
+    ) -> StmClosureResult<bool> {
+        t.debug_assert_owns(std::ptr::from_ref(self) as usize);
+        t.exchange_unused(dart_id, &self.0[dart_id as usize], val)
+    }
+
+    #[inline]
+    pub(crate) fn validate_reads(
+        &self,
+        reads: &FxHashMap<DartIdType, Timestamp>,
+        writes: &FxHashMap<DartIdType, UnusedWrite>,
+    ) -> bool {
+        if reads.is_empty() {
+            return true;
+        }
+        let has_writes = !writes.is_empty();
+        for (&dart, &read_ts) in reads {
+            if has_writes && let Some(&(_, prev_ts)) = writes.get(&dart) {
+                if prev_ts != read_ts {
+                    return false;
+                }
+            } else {
+                let meta = self.0[dart as usize].load_meta_acquire();
+                if is_locked(meta) || timestamp_of_62(meta) != read_ts {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub(crate) fn commit_writes(
+        &self,
+        writes: &mut FxHashMap<DartIdType, UnusedWrite>,
+        commit_ts: Timestamp,
+    ) {
+        for (dart, (val, _)) in writes.drain() {
+            self.0[dart as usize].commit_store(val, commit_ts);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn unlock_writes(
+        &self,
+        writes: &mut FxHashMap<DartIdType, UnusedWrite>,
+        tx_id: u64,
+    ) {
+        for (dart, (_, prev_ts)) in writes.drain() {
+            self.0[dart as usize].unlock_restore(tx_id, prev_ts);
+        }
     }
 }
 
 impl Index<DartIdType> for UnusedDarts {
-    type Output = TVar<bool>;
+    type Output = TBoolSlot;
 
     fn index(&self, dart_id: DartIdType) -> &Self::Output {
         &self.0[dart_id as usize]

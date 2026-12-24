@@ -10,6 +10,7 @@ pub use collections::AttrSparseVec;
 pub use traits::{AttributeBind, AttributeStorage, AttributeUpdate, UnknownAttributeStorage};
 
 pub(crate) use manager::AttrStorageManager;
+pub(crate) use traits::UnknownAttributeStorageStm;
 
 /// Attribute operation error enum
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

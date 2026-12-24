@@ -347,6 +347,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b75356056920673b02621b35afd0f7dda9306d03c79a30f5c56c44cf256e3de"
 
 [[package]]
+name = "atomic"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a89cbf775b137e9b968e67227ef7f775587cde3fd31b0d8599dbd0f598a48340"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2086,19 +2095,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fast-stm"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cbc74db0c097dcc9f4643a23460b981c07b11ebef0da6a6389c9feb4cd980ac"
-dependencies = [
- "cfg-if",
- "parking_lot",
- "rustc-hash 2.1.3",
- "rustversion",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2632,8 +2628,9 @@ name = "honeycomb-core"
 version = "0.12.0"
 dependencies = [
  "anyhow",
+ "atomic",
+ "bytemuck",
  "downcast-rs 2.0.2",
- "fast-stm",
  "itertools 0.16.0",
  "loom",
  "num-traits",
