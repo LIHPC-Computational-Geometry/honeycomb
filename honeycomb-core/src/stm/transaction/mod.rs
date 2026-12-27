@@ -2,6 +2,7 @@
 
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell, RefMut};
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -638,6 +639,7 @@ impl Transaction {
     {
         match Transaction::with_control(target, |_| TransactionControl::Retry, f) {
             TransactionResult::Validated(t) => t,
+            TransactionResult::Cancelled(e) => match e {},
             TransactionResult::Abandoned => unreachable!(),
         }
     }
@@ -645,7 +647,11 @@ impl Transaction {
     /// Run a function with a transaction scoped to `target` and controlled by `control`.
     ///
     /// `control` can steer the control flow and abort early on retry/failure signals.
-    pub fn with_control<M, T, F, C>(target: &M, control: C, f: F) -> TransactionResult<T, !>
+    pub fn with_control<M, T, F, C>(
+        target: &M,
+        control: C,
+        f: F,
+    ) -> TransactionResult<T, Infallible>
     where
         M: SserpTarget,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,
@@ -707,6 +713,7 @@ impl Transaction {
     {
         match Transaction::profile_with_control(target, |_| TransactionControl::Retry, f) {
             (TransactionResult::Validated(t), tallies) => (t, tallies),
+            (TransactionResult::Cancelled(e), _) => match e {},
             (TransactionResult::Abandoned, _) => unreachable!(),
         }
     }
@@ -717,7 +724,7 @@ impl Transaction {
         target: &M,
         control: C,
         f: F,
-    ) -> (TransactionResult<T, !>, TransactionTallies)
+    ) -> (TransactionResult<T, Infallible>, TransactionTallies)
     where
         M: SserpTarget,
         F: Fn(&mut Transaction) -> StmClosureResult<T>,

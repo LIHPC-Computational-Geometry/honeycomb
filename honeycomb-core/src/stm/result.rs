@@ -1,5 +1,7 @@
 //! Error and result types for STM transactions.
 
+use std::convert::Infallible;
+
 // regular transaction
 
 /// Error of a single step of a transaction.
@@ -24,7 +26,7 @@ pub type StmClosureResult<T> = Result<T, StmError>;
 
 /// Error of a single step of a fallible transaction.
 #[derive(Eq, PartialEq, Clone, Copy, Debug, thiserror::Error)]
-pub enum TransactionError<E = !> {
+pub enum TransactionError<E = Infallible> {
     /// Failed due to a regular [`StmError`].
     Stm(#[from] StmError),
     /// Failed due to manual cancelling (e.g. a call to `abort` in the transaction's body).
@@ -32,7 +34,7 @@ pub enum TransactionError<E = !> {
 }
 
 /// Return type of a fallible transaction body.
-pub type TransactionClosureResult<T, E = !> = Result<T, TransactionError<E>>;
+pub type TransactionClosureResult<T, E = Infallible> = Result<T, TransactionError<E>>;
 
 /// Result of a fallible transaction.
 ///
@@ -45,7 +47,7 @@ pub type TransactionClosureResult<T, E = !> = Result<T, TransactionError<E>>;
 /// like their equivalent for [`std::result::Result`].
 #[derive(Eq, PartialEq, Clone, Copy, Debug)]
 #[must_use = "this `TransactionResult` may model an error, which should be handled"]
-pub enum TransactionResult<T, E = !> {
+pub enum TransactionResult<T, E = Infallible> {
     /// Transaction completed successfully.
     Validated(T),
     /// Transaction was manually aborted.
